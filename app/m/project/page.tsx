@@ -1,11 +1,13 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { useParams } from 'next/navigation'
+import { localGenerationFetch } from '@/lib/local-generation'
+
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import {
   CaretLeft, CircleNotch, ArrowUp, ImageSquare, X, DownloadSimple,
-  ArrowUUpLeft, CopySimple, Plus, Minus, Sparkle, Question,
+  ArrowUUpLeft, CopySimple, Plus, Minus, Sparkle, Question, GearSix,
 } from '@phosphor-icons/react'
 import { FAL_MODELS, getModelById } from '@/lib/fal-models'
 import { estimateGenerationCost, formatUSD, COST_CONFIRM_THRESHOLD_USD } from '@/lib/fal-cost'
@@ -73,9 +75,8 @@ function aspectStyle(a?: string): React.CSSProperties | undefined {
 }
 
 
-export default function FlowThread() {
-  const params = useParams()
-  const projectId = (params?.id as string) || ''
+function FlowThread() {
+  const projectId = useSearchParams().get('id') || ''
   const fileRef = useRef<HTMLInputElement>(null)
   const isMobile = useIsMobile()
 
@@ -90,7 +91,6 @@ export default function FlowThread() {
   const [refs, setRefs] = useState<Ref[]>([])
   const [pending, setPending] = useState(0)
   const [error, setError] = useState('')
-  const [balance, setBalance] = useState<number | null>(null)
 
   // Click-to-expand: a result image opens in a fullscreen lightbox.
   // Esc, backdrop click, or the ✕ closes it.
@@ -112,17 +112,13 @@ export default function FlowThread() {
     if (force || nearBottom()) endRef.current?.scrollIntoView({ block: 'end' })
   }
 
-  const loadBalance = () =>
-    fetch('/api/fal/balance').then((r) => r.json())
-      .then((d) => setBalance(d?.available && typeof d.balance === 'number' ? d.balance : null))
-      .catch(() => {})
+
 
   useEffect(() => {
     if (!projectId) return
     fetch(`/api/projects/${projectId}`).then((r) => (r.ok ? r.json() : null)).then((p) => { if (p?.name) setProjectName(p.name) }).catch(() => {})
     fetch(`/api/assets?projectId=${projectId}`).then((r) => r.json())
       .then((d) => setAssets(Array.isArray(d) ? d : [])).catch(() => {}).finally(() => setLoading(false))
-    loadBalance()
   }, [projectId])
 
   // Land on / stay pinned to the newest item on entry and whenever a generation
@@ -177,7 +173,7 @@ export default function FlowThread() {
     try {
       if (i > 0) await new Promise((r) => setTimeout(r, i * 250))
       const m = getModelById(mId)
-      const submitRes = await fetch('/api/generate/submit', {
+      const submitRes = await localGenerationFetch('/api/generate/submit', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           modelId: mId, prompt: myPrompt,
@@ -188,27 +184,14 @@ export default function FlowThread() {
       })
       const submitData = await submitRes.json().catch(() => ({}))
       if (!submitRes.ok || !submitData.request_id) {
-        // /api/generate/submit forwards fal's status + text verbatim, so 401/403
-        // here is fal (bad key / exhausted balance), not our host. Show both the
-        // actionable hint and fal's own words.
-        // 401 comes from EITHER our middleware (expired session — body is
-        // exactly "Unauthorized") or fal (bad key). Don't blame the key for a
-        // lapsed session.
-        const sessionExpired =
-          submitRes.status === 401 && /^unauthorized$/i.test(String(submitData.error || '').trim())
-        const hint =
-          sessionExpired ? 'Session expired — reload and log in again (your API key is fine).'
-          : submitRes.status === 401 ? 'fal rejected the key (invalid or rotated FAL_KEY)'
-          : submitRes.status === 403 ? 'fal refused the request — usually an exhausted balance. Check fal.ai billing.'
-          : ''
-        const msg = sessionExpired ? hint : [hint, submitData.error].filter(Boolean).join(' — ')
+        const msg = submitData.error
         setError(msg || 'Submit failed'); decPending(); return
       }
       const { request_id, model: pollModel } = submitData
       for (let k = 0; k < 120; k++) {
         await new Promise((r) => setTimeout(r, 2000))
         const q = new URLSearchParams({ request_id, model: pollModel, prompt: myPrompt, projectId })
-        const sd = await (await fetch(`/api/generate/status?${q.toString()}`)).json().catch(() => ({}))
+        const sd = await (await localGenerationFetch(`/api/generate/status?${q.toString()}`)).json().catch(() => ({}))
         if (sd.status === 'COMPLETED') {
           const url = sd.output?.url
           if (url) {
@@ -224,7 +207,6 @@ export default function FlowThread() {
               body: JSON.stringify({ url, refs: refUrls, projectId }),
             }).catch(() => {})
           }
-          decPending(); loadBalance(); return
         }
         if (sd.status === 'FAILED') { setError(sd.error || 'Generation failed'); decPending(); return }
       }
@@ -297,9 +279,7 @@ export default function FlowThread() {
             <span className="text-sm font-mono truncate flex-1">{projectName || 'Project'}</span>
             <button onClick={() => startTour('flow')} aria-label="Take the tour" title="Take the tour"
               className="flex items-center justify-center w-8 h-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/10 transition-colors"><Question size={16} /></button>
-            {balance !== null && (
-              <span className="text-[10px] font-mono text-muted-foreground px-2 py-1 rounded-full border border-white/10">fal {formatUSD(balance)}</span>
-            )}
+            <Link href="/settings" aria-label="Settings" className="p-2 text-muted-foreground hover:text-foreground"><GearSix size={16} /></Link>
             <VersionBadge />
           </div>
         </div>
@@ -466,4 +446,8 @@ export default function FlowThread() {
       )}
     </div>
   )
+}
+
+export default function Page() {
+  return <Suspense fallback={null}><FlowThread /></Suspense>
 }

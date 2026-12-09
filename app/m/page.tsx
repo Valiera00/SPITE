@@ -51,7 +51,7 @@ export default function MobileProjects() {
         body: JSON.stringify({ name, origin: 'flow' }),
       })
       const proj = await res.json().catch(() => ({}))
-      if (res.ok && proj?.id) router.push(`/m/project/${proj.id}`)
+      if (res.ok && proj?.id) router.push(`/m/project?id=${proj.id}`)
     } finally {
       setCreating(false)
     }
@@ -82,7 +82,7 @@ export default function MobileProjects() {
           {projects.map((p) => (
             <button
               key={p.id}
-              onClick={() => router.push(`/m/project/${p.id}`)}
+              onClick={() => router.push(`/m/project?id=${p.id}`)}
               className="flex items-center gap-3 p-2 rounded-xl bg-[#0D0F12] border border-white/10 text-left active:scale-[0.99] transition-transform"
             >
               <div className="w-14 h-14 rounded-lg overflow-hidden bg-black/40 shrink-0 flex items-center justify-center">

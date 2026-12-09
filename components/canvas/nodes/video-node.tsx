@@ -1,5 +1,7 @@
 'use client'
 
+import { localGenerationFetch } from '@/lib/local-generation'
+
 import { Position, NodeProps, Handle, useReactFlow, useUpdateNodeInternals } from '@xyflow/react'
 import { useParams } from 'next/navigation'
 import { Play, CaretDown, SpeakerHigh, SpeakerSlash, TextT, Image as ImageIcon, FilmStrip, CircleNotch, X, Check, ArrowsClockwise, Minus, Plus } from '@phosphor-icons/react'
@@ -408,7 +410,7 @@ function VideoNodeImpl({ id, data, selected }: NodeProps) {
       return true
     }
     try {
-        const response = await fetch(`/api/generate/status?request_id=${reqId}&model=${encodeURIComponent(falModelId)}&projectId=${projectId}&prompt=${encodeURIComponent(prompt)}`)
+        const response = await localGenerationFetch(`/api/generate/status?request_id=${reqId}&model=${encodeURIComponent(falModelId)}&projectId=${projectId}&prompt=${encodeURIComponent(prompt)}`)
       const result = await response.json()
 
       // Cancelled while this request was in flight — drop the result.
@@ -503,7 +505,7 @@ function VideoNodeImpl({ id, data, selected }: NodeProps) {
     toast.loading('Checking fal for this job…', { id: toastId })
 
     try {
-      const response = await fetch(
+      const response = await localGenerationFetch(
         `/api/generate/status?request_id=${requestId}&model=${encodeURIComponent(pollModel)}&projectId=${projectId}&prompt=${encodeURIComponent(prompt)}`,
       )
       const result = await response.json()
@@ -792,7 +794,7 @@ function VideoNodeImpl({ id, data, selected }: NodeProps) {
       const count = Math.max(1, Math.min(12, numVideos))
       const submitOnce = async () => {
         try {
-          const res = await fetch('/api/generate/submit', {
+          const res = await localGenerationFetch('/api/generate/submit', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body,
@@ -964,7 +966,7 @@ function VideoNodeImpl({ id, data, selected }: NodeProps) {
     clearPending()
 
     try {
-      await fetch('/api/generate/cancel', {
+      await localGenerationFetch('/api/generate/cancel', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ request_id: reqId, model: cancelModel }),

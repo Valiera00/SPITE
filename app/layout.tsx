@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from 'next'
 import { Montserrat, Inter, Geist_Mono } from 'next/font/google'
-import { AuthProvider } from '@/components/auth-provider'
+import { LocalWorkspace } from '@/components/local-workspace'
 import { Toaster } from '@/components/ui/sonner'
 import './globals.css'
 
@@ -52,9 +52,9 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${montserrat.variable} ${inter.variable} ${geistMono.variable} bg-background`} suppressHydrationWarning>
       <body className="font-sans antialiased bg-background text-foreground min-h-screen" suppressHydrationWarning>
-        <AuthProvider>
+        <LocalWorkspace>
           {children}
-        </AuthProvider>
+        </LocalWorkspace>
         <Toaster theme="dark" position="bottom-right" />
       </body>
     </html>

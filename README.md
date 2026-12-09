@@ -1,3 +1,24 @@
+## Cloudflare Pages static branch
+
+For the local web build, use the repository root, **`pnpm build`** as the
+build command, and **`out`** as the output directory. No runtime environment
+variables are required. For a direct upload, run the same build and upload
+the contents of `out` to a Cloudflare Pages project.
+
+Open the site over HTTPS or use localhost when testing. Projects, canvas
+scenes, folders, and media are stored in IndexedDB. A browser service worker
+provides local file and data access. Browser data belongs to the site's
+origin and browser profile, so switching hostname or clearing site data
+will show an empty workspace.
+
+Model generation is optional. Enter a personal fal inference key in Settings.
+The key is stored for the current tab and calls go directly to fal. When a
+job needs references, those files are uploaded to fal for that job. Generated
+files are copied back to local storage. Keep the site's source and hosting
+under your control when entering a key.
+
+The deployment notes below describe the original server edition.
+
 # SPITE
 
 **Built out of spite. Made for control.**

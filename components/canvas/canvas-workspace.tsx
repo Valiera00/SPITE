@@ -310,7 +310,8 @@ function CanvasInner({ projectId }: { projectId: string }) {
   const [activeTool, setActiveTool] = useState<'select' | 'cut' | 'sticker' | 'comment'>('select')
 
   // Auto-save hook
-  const { saveCanvas, saveStatus } = useCanvasAutoSave(projectId, nodes, edges, scenes, activeSceneId)
+  const [canvasLoaded, setCanvasLoaded] = useState(false)
+  const { saveCanvas, saveStatus } = useCanvasAutoSave(canvasLoaded ? projectId : undefined, nodes, edges, scenes, activeSceneId)
 
   // Load canvas data and assets on mount
   useEffect(() => {
@@ -353,6 +354,7 @@ function CanvasInner({ projectId }: { projectId: string }) {
           if (typeof savedActiveSceneId === 'string' && savedActiveSceneId) {
             setActiveSceneId(savedActiveSceneId)
           }
+          setCanvasLoaded(true)
         }
 
         // Viewport restore is handled up-front by <ViewportPersistor> (on mount,

@@ -1,12 +1,10 @@
 'use client'
 
 import Link from 'next/link'
-import { ArrowLeft, MagnifyingGlassPlus, MagnifyingGlassMinus, CornersOut, Lock, CheckCircle, Circle, GearSix, ListChecks, Question } from '@phosphor-icons/react'
+import { ArrowLeft, MagnifyingGlassPlus, MagnifyingGlassMinus, CornersOut, CheckCircle, Circle, GearSix, ListChecks, Question } from '@phosphor-icons/react'
 import { useReactFlow } from '@xyflow/react'
 import { useState } from 'react'
-import { useAuth } from '@/components/auth-provider'
 import { startTour } from '@/lib/onboarding'
-import { FalBalanceBadge } from './fal-balance-badge'
 import { VersionBadge } from '@/components/version-badge'
 
 interface CanvasToolbarProps {
@@ -25,12 +23,6 @@ interface CanvasToolbarProps {
 export function CanvasToolbar({ projectName, onProjectNameChange, saveStatus, projectId, jobsPanelOpen, onToggleJobsPanel, activeJobCount = 0 }: CanvasToolbarProps) {
   const { zoomIn, zoomOut, fitView } = useReactFlow()
   const [editing, setEditing] = useState(false)
-  const { logout } = useAuth()
-
-  const handleLogout = () => {
-    logout()
-  }
-
   return (
     <div className="glass flex items-center justify-between px-4 h-12 shrink-0 relative z-10">
       {/* Left */}
@@ -128,8 +120,6 @@ export function CanvasToolbar({ projectName, onProjectNameChange, saveStatus, pr
 
         <VersionBadge className="mr-1" />
 
-        <FalBalanceBadge />
-
         <button
           onClick={() => startTour('canvas')}
           className="flex items-center justify-center w-7 h-7 rounded-lg glass-hover transition-colors text-muted-foreground hover:text-foreground"
@@ -147,13 +137,6 @@ export function CanvasToolbar({ projectName, onProjectNameChange, saveStatus, pr
           <GearSix size={13} weight="thin" />
         </Link>
 
-        <button
-          onClick={handleLogout}
-          className="flex items-center justify-center w-7 h-7 rounded-lg glass-hover transition-colors ml-1 text-muted-foreground hover:text-destructive"
-          title="Logout and lock canvas"
-        >
-          <Lock size={13} weight="thin" />
-        </button>
       </div>
     </div>
   )

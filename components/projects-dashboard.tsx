@@ -197,7 +197,7 @@ export function ProjectsDashboard() {
                     name={project.name}
                     thumbnail={project.thumbnail || undefined}
                     lastModified={formatRelativeTime(project.updatedat)}
-                    href={`/m/project/${project.id}`}
+                    href={`/m/project?id=${project.id}`}
                     onMutate={() => mutate()}
                   />
                 ))}

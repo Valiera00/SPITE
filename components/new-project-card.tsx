@@ -34,7 +34,7 @@ export function NewProjectCard({ onCreated, origin = 'canvas', label, sublabel }
       if (res.ok) {
         const project = await res.json()
         onCreated?.()
-        router.push(isFlow ? `/m/project/${project.id}` : `/project/${project.id}`)
+        router.push(isFlow ? `/m/project?id=${project.id}` : `/project?id=${project.id}`)
       }
     } catch (error) {
       console.error('Failed to create project:', error)

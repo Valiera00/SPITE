@@ -25,3 +25,5 @@ node_modules
 
 # Local pre-edit backups (security review)
 .security-backup-*/
+
+/out/

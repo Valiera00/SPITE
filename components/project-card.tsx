@@ -92,7 +92,7 @@ export function ProjectCard({ id, name, thumbnail, lastModified, genre, href, on
   return (
     <>
       <Link
-        href={href ?? `/project/${id}`}
+        href={href ?? `/project?id=${id}`}
         className="block group focus:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-xl"
       >
         <article className="relative glass glass-hover rounded-xl overflow-hidden cursor-pointer">

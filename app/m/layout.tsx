@@ -15,7 +15,7 @@ const TABS = [
 
 export default function MobileLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
-  const inThread = pathname.startsWith('/m/project/')
+  const inThread = pathname === '/m/project'
 
   return (
     <div className="min-h-screen flex flex-col bg-[#080A0C] text-[#F0EDE6]">
