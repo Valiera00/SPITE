@@ -22,7 +22,7 @@ const numbersOf = (v: unknown): number[] =>
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ projectId: string }> }) {
   try {
     const { projectId } = await params
-    const { enabled } = await getMcpStatus()
+    const { enabled, autoBoard } = await getMcpStatus()
     if (!enabled) return NextResponse.json({ enabled: false, items: [] })
     const items = (await boardInbox(projectId)).map((d) => ({
       number: d.number,
@@ -36,11 +36,15 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       quality: typeof d.settings.quality === 'string' ? d.settings.quality : undefined,
       duration: typeof d.settings.duration === 'string' ? d.settings.duration : undefined,
       enableAudio: typeof d.settings.enableAudio === 'boolean' ? d.settings.enableAudio : undefined,
+      // A file Claude brought in becomes a reference node; a result is wired
+      // to whatever it was made from.
+      imported: d.imported,
+      wires: Array.isArray(d.settings.wires) ? d.settings.wires : [],
     }))
     // The newest draft number, so the canvas can say when Claude has made
     // something new: drafts go to the library, where they're easy to miss.
     const latestDraft = await latestDraftNumber(projectId)
-    return NextResponse.json({ enabled: true, items, latestDraft }, { headers: { 'Cache-Control': 'no-store' } })
+    return NextResponse.json({ enabled: true, items, latestDraft, autoBoard }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (err) {
     console.error('[board-inbox] read failed:', err instanceof Error ? err.message : 'unknown')
     // Not worth an error state on the canvas: it just asks again later.

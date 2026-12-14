@@ -73,6 +73,8 @@ async function ensure(sql: Sql) {
   )`
   // Which open canvas has taken a kept draft to place it (see claimForBoard).
   await sql`ALTER TABLE mcp_drafts ADD COLUMN IF NOT EXISTS claimed_at timestamptz`
+  // 'import' for a file brought in with import_image; generated otherwise.
+  await sql`ALTER TABLE mcp_drafts ADD COLUMN IF NOT EXISTS source text`
   await sql`ALTER TABLE mcp_drafts ADD COLUMN IF NOT EXISTS claimed_by text`
   await ensureCanvasRev(sql)
   ready = true
@@ -355,6 +357,8 @@ export interface Draft {
   removedFromBoard: boolean
   /** It reached the board through keep_drafts, rather than being put there by hand in the app. */
   placedByKeep: boolean
+  /** Brought in from a file (import_image), not generated. */
+  imported: boolean
 }
 
 function toDraft(r: Record<string, unknown>): Draft {
@@ -373,11 +377,12 @@ function toDraft(r: Record<string, unknown>): Draft {
     state: r.used_in_canvas ? 'on_board' : r.kept_at && !r.placed_at ? 'kept' : 'draft',
     removedFromBoard: !!r.placed_at && !r.used_in_canvas,
     placedByKeep: !!r.placed_at,
+    imported: r.source === 'import',
   }
 }
 
 /** Give a finished image its draft number. Returns the existing number if it already has one. */
-export async function addDraft(projectId: string, assetId: string, jobId: string | null): Promise<number> {
+export async function addDraft(projectId: string, assetId: string, jobId: string | null, source: 'generated' | 'import' = 'generated'): Promise<number> {
   const sql = getDb()
   await ensure(sql)
   // Two jobs finishing together can pick the same next number; the primary
@@ -387,8 +392,8 @@ export async function addDraft(projectId: string, assetId: string, jobId: string
     if (existing.length) return Number(existing[0].number)
     try {
       const rows = await sql`
-        INSERT INTO mcp_drafts (project_id, number, asset_id, job_id)
-        SELECT ${projectId}, COALESCE(MAX(number), 0) + 1, ${assetId}, ${jobId}
+        INSERT INTO mcp_drafts (project_id, number, asset_id, job_id, source)
+        SELECT ${projectId}, COALESCE(MAX(number), 0) + 1, ${assetId}, ${jobId}, ${source}
         FROM mcp_drafts WHERE project_id = ${projectId}
         RETURNING number
       `
@@ -407,7 +412,7 @@ export async function listDrafts(projectId: string, opts: { numbers?: number[]; 
   await ensure(sql)
   const numbers = opts.numbers && opts.numbers.length ? opts.numbers : null
   const rows = await sql`
-    SELECT d.number, d.asset_id, d.job_id, d.created_at, d.kept_at, d.placed_at,
+    SELECT d.number, d.asset_id, d.job_id, d.created_at, d.kept_at, d.placed_at, d.source,
            g.r2_url, g.type, g.prompt, g.used_in_canvas,
            j.prompt AS job_prompt, j.model_id, j.settings
     FROM mcp_drafts d
@@ -452,7 +457,7 @@ export async function boardInbox(projectId: string): Promise<Draft[]> {
   const sql = getDb()
   await ensure(sql)
   const rows = await sql`
-    SELECT d.number, d.asset_id, d.job_id, d.created_at, d.kept_at, d.placed_at,
+    SELECT d.number, d.asset_id, d.job_id, d.created_at, d.kept_at, d.placed_at, d.source,
            g.r2_url, g.type, g.prompt, g.used_in_canvas,
            j.prompt AS job_prompt, j.model_id, j.settings
     FROM mcp_drafts d

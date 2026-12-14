@@ -1,14 +1,16 @@
 import { useEffect, useRef } from 'react'
 import type { Node } from '@xyflow/react'
 import { toast } from 'sonner'
-import { labelFromPrompt } from '@/lib/auto-name'
+import { planPlacement, type PlacementItem } from '@/lib/board-placement'
 
-// Puts drafts that Claude was told to keep onto the open board.
+// Puts what Claude makes onto the open board: every result (or, when the
+// owner picks by hand, the ones kept), and images Claude brought in, each
+// wired to whatever it was made from so the chain can be read and rerun.
 //
 // The canvas owns its nodes: every save replaces the whole set, so anything
-// the server inserted on its own would be wiped by the next autosave. Kept
-// drafts therefore wait in a queue (/api/projects/<id>/board-inbox) and this
-// hook, running inside the canvas, adds them as nodes like any other edit.
+// the server inserted on its own would be wiped by the next autosave. Results
+// therefore wait in a queue (/api/projects/<id>/board-inbox) and this hook,
+// running inside the canvas, adds them as nodes like any other edit.
 //
 // Adding a node makes this tab autosave, and a save replaces the board with
 // this tab's copy. So before adding anything the tab has to CLAIM the drafts,
@@ -20,28 +22,15 @@ import { labelFromPrompt } from '@/lib/auto-name'
 // A draft is confirmed as placed only once a save has gone through with it on
 // the board. Close the tab before that and it is offered again later.
 
-interface InboxItem {
-  number: number
-  assetId: string
-  url: string
-  type: string
-  prompt: string
-  modelId?: string | null
-  aspectRatio?: string
-  resolution?: string
-  quality?: string
-  duration?: string
-  enableAudio?: boolean
-}
+type InboxItem = PlacementItem
 
 const POLL_MS = 10_000
 // While the Claude connection is off there is nothing to fetch; look again
 // now and then in case it gets turned on with this canvas still open.
 const POLL_OFF_MS = 5 * 60_000
-const COLUMNS = 3
-const GAP = 380
 const STALE_TOAST = 'board-inbox-stale'
 const DRAFTS_TOAST = 'board-inbox-new-drafts'
+const PLACED_TOAST = 'board-inbox-placed'
 
 export function useBoardInbox(opts: {
   projectId: string | undefined
@@ -54,6 +43,8 @@ export function useBoardInbox(opts: {
   saveStatus: 'saved' | 'unsaved' | 'saving'
   /** The board revision this tab holds: from its load, then from each of its saves. */
   revRef: { current: number | null }
+  /** Brings the given nodes into view. */
+  focus?: (nodeIds: string[]) => void
 }) {
   const { projectId, ready, saveStatus } = opts
   // Latest callbacks/values without restarting the poll loop on every render.
@@ -91,15 +82,17 @@ export function useBoardInbox(opts: {
       let next = POLL_MS
       try {
         const res = await fetch(`/api/projects/${projectId}/board-inbox`, { cache: 'no-store' })
-        const data = res.ok ? ((await res.json()) as { enabled?: boolean; items?: InboxItem[]; latestDraft?: number }) : null
+        const data = res.ok
+          ? ((await res.json()) as { enabled?: boolean; items?: InboxItem[]; latestDraft?: number; autoBoard?: boolean })
+          : null
         if (stopped) return
         if (data && data.enabled === false) next = POLL_OFF_MS
-        // New drafts land in the library, not on the board, where they are easy
-        // to miss: say so, with a way straight to them.
+        // When results wait in the library they are easy to miss: say so, with
+        // a way straight to them. (When they come to the board, the board says.)
         if (typeof data?.latestDraft === 'number') {
           const made = seenDraft.current === null ? 0 : data.latestDraft - seenDraft.current
           seenDraft.current = data.latestDraft
-          if (made > 0) {
+          if (made > 0 && data.autoBoard === false) {
             toast.info(made === 1 ? 'Claude made a new draft' : `Claude made ${made} new drafts`, {
               id: DRAFTS_TOAST,
               description: 'Drafts are in this project’s library, not on the board, until you keep them.',
@@ -152,77 +145,31 @@ export function useBoardInbox(opts: {
     }
 
     const place = (fresh: InboxItem[]) => {
-      const { setNodes, activeSceneId, screenToFlowPosition } = latest.current
-      // A tidy grid around the middle of what the user is looking at.
-      const centre = screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
-      const cols = Math.min(COLUMNS, fresh.length)
-      const left = centre.x - ((cols - 1) * GAP) / 2 - 160
-      const stamp = Date.now()
-      const newNodes: Node[] = fresh.map((it, i) => {
-        const position = { x: left + (i % cols) * GAP, y: centre.y - 160 + Math.floor(i / cols) * GAP }
-        const label = labelFromPrompt(it.prompt) || `Claude draft ${it.number}`
-        const base = { sceneId: activeSceneId, isUploading: false, uploadError: false, assetId: it.assetId }
-        // Starts with the moment it was added, like every node id: the board
-        // view reads a node's age from it.
-        const id = `node-${stamp}-${i}${Math.random().toString(36).slice(2, 7)}`
-        if (it.type === 'image') {
-          // An image node that already holds its result, with the prompt and
-          // settings it was made with, so it can be reworked on the board.
-          return {
-            id,
-            type: 'imageGen',
-            position,
-            data: {
-              ...base,
-              label,
-              thumbnail: undefined,
-              prompt: it.prompt,
-              modelId: it.modelId || undefined,
-              aspectRatio: it.aspectRatio,
-              resolution: it.resolution,
-              quality: it.quality,
-              outputUrl: it.url,
-            },
-          }
-        }
-        if (it.type === 'video') {
-          // Same idea for a clip: a video node holding its result and settings.
-          // The node captures its own poster frame once it has loaded the clip.
-          return {
-            id,
-            type: 'videoGen',
-            position,
-            data: {
-              ...base,
-              label,
-              thumbnail: undefined,
-              prompt: it.prompt,
-              modelId: it.modelId || undefined,
-              aspectRatio: it.aspectRatio,
-              resolution: it.resolution,
-              duration: it.duration,
-              enableAudio: it.enableAudio ?? false,
-              outputUrl: it.url,
-            },
-          }
-        }
-        return {
-          id: `ref-${stamp}-${i}`,
-          type: 'reference',
-          position,
-          data: { ...base, label, thumbnail: it.url, mediaType: it.type === 'audio' ? 'audio' : 'image' },
-        }
+      const { getNodes, setNodes, activeSceneId, screenToFlowPosition } = latest.current
+      const { nodes: placed, edges } = planPlacement({
+        items: fresh,
+        existing: getNodes(),
+        activeSceneId,
+        viewCentre: screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 }),
+        stamp: Date.now(),
       })
-      setNodes((ns) => [...ns, ...newNodes])
+      setNodes((ns) => [...ns, ...placed])
+      if (edges.length) window.dispatchEvent(new CustomEvent('frame-add-edges', { detail: { edges } }))
       awaitingSave.current = [...awaitingSave.current, ...fresh.map((it) => it.number)]
       window.dispatchEvent(new CustomEvent('asset-status-changed'))
+      const ids = placed.map((n) => n.id)
       toast.success(
-        fresh.length === 1 ? 'Claude put 1 shot on the board' : `Claude put ${fresh.length} shots on the board`,
+        placed.length === 1 ? 'Claude added 1 node to the board' : `Claude added ${placed.length} nodes to the board`,
+        {
+          id: PLACED_TOAST,
+          duration: 12_000,
+          ...(latest.current.focus ? { action: { label: 'Show', onClick: () => latest.current.focus?.(ids) } } : {}),
+        },
       )
     }
 
     tick()
-    // Coming back to the window is when new keeps are most likely waiting.
+    // Coming back to the window is when new results are most likely waiting.
     const onFocus = () => {
       if (timer) clearTimeout(timer)
       tick()

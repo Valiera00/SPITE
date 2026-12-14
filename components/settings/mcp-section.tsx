@@ -14,12 +14,14 @@ interface McpStatus {
   createdAt?: string
   lastUsedAt?: string | null
   hourlyLimitUsd: number
+  autoBoard: boolean
 }
 
 type McpAction =
   | { action: 'enable' }
   | { action: 'disable' }
   | { action: 'limit'; hourlyLimitUsd: number }
+  | { action: 'auto_board'; on: boolean }
 
 type CopyTarget = 'token' | 'command' | 'url'
 
@@ -73,6 +75,7 @@ export function McpSection() {
         createdAt: next.createdAt,
         lastUsedAt: next.lastUsedAt,
         hourlyLimitUsd: next.hourlyLimitUsd,
+        autoBoard: next.autoBoard,
       })
       return next
     } catch (e) {
@@ -114,6 +117,8 @@ export function McpSection() {
       setTimeout(() => setLimitSaved(false), 2500)
     }
   }
+
+  const setAutoBoard = (on: boolean) => post({ action: 'auto_board', on })
 
   const copy = async (what: CopyTarget, text: string) => {
     try {
@@ -289,6 +294,30 @@ export function McpSection() {
         {status && (
           <div className="space-y-1.5 pt-3 border-t border-border/50">
             <div className="flex items-center justify-between gap-3">
+              <span id="mcp-auto-board-label" className="text-sm text-foreground">Put Claude&apos;s work on the board</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={status.autoBoard}
+                aria-labelledby="mcp-auto-board-label"
+                onClick={() => setAutoBoard(!status.autoBoard)}
+                disabled={busy}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${status.autoBoard ? 'bg-accent' : 'bg-white/15'}`}
+              >
+                <span className={`inline-block h-4 w-4 rounded-full bg-background transition-transform ${status.autoBoard ? 'translate-x-[18px]' : 'translate-x-0.5'}`} />
+              </button>
+            </div>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              {status.autoBoard
+                ? 'Everything Claude makes or brings in appears on the board by itself, wired to what it was made from, so you can see each step and run it again. Delete what you don\u2019t want.'
+                : 'Results wait in the project\u2019s library, and only the ones you tell Claude to keep go on the board.'}
+            </p>
+          </div>
+        )}
+
+        {status && (
+          <div className="space-y-1.5 pt-3 border-t border-border/50">
+            <div className="flex items-center justify-between gap-3">
               <label htmlFor="mcp-hourly-limit" className="text-sm text-foreground">
                 Most Claude may spend per hour
               </label>
@@ -330,7 +359,8 @@ export function McpSection() {
             <ul className="text-xs text-muted-foreground leading-relaxed list-disc pl-4">
               <li>See your projects, boards, folders and models</li>
               <li>Generate images and video into a project</li>
-              <li>Put shots you keep onto the board</li>
+              <li>Bring in images and start projects</li>
+              <li>Put its work on your board, wired up</li>
             </ul>
           </div>
           <div className="space-y-1">

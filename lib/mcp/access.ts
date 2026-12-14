@@ -43,6 +43,8 @@ export interface McpStatus {
   createdAt?: string
   lastUsedAt?: string | null
   hourlyLimitUsd: number
+  /** Everything Claude makes goes on the board by itself, wired to what it came from. */
+  autoBoard: boolean
 }
 
 export async function getMcpHourlyLimitUsd(): Promise<number> {
@@ -62,12 +64,35 @@ export async function setMcpHourlyLimitUsd(usd: number): Promise<void> {
             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`
 }
 
+const AUTO_BOARD_KEY = 'mcp_auto_board'
+
+/**
+ * Whether results go straight onto the board. On unless the owner turned it
+ * off: seeing what Claude made, where it came from, is the point of the board.
+ * Off means results wait in the library until keep_drafts.
+ */
+export async function getMcpAutoBoard(): Promise<boolean> {
+  const sql = getDb()
+  await ensure(sql)
+  const rows = await sql`SELECT value FROM app_settings WHERE key = ${AUTO_BOARD_KEY} LIMIT 1`
+  return rows.length ? rows[0].value !== '0' : true
+}
+
+export async function setMcpAutoBoard(on: boolean): Promise<void> {
+  const sql = getDb()
+  await ensure(sql)
+  const value = on ? '1' : '0'
+  await sql`INSERT INTO app_settings (key, value, updated_at) VALUES (${AUTO_BOARD_KEY}, ${value}, now())
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`
+}
+
 export async function getMcpStatus(): Promise<McpStatus> {
   const sql = getDb()
   await ensure(sql)
   const rows = await sql`SELECT hint, created_at, last_used_at FROM mcp_tokens ORDER BY created_at DESC LIMIT 1`
   const hourlyLimitUsd = await getMcpHourlyLimitUsd()
-  if (rows.length === 0) return { enabled: false, hourlyLimitUsd }
+  const autoBoard = await getMcpAutoBoard()
+  if (rows.length === 0) return { enabled: false, hourlyLimitUsd, autoBoard }
   const r = rows[0]
   return {
     enabled: true,
@@ -75,6 +100,7 @@ export async function getMcpStatus(): Promise<McpStatus> {
     createdAt: new Date(r.created_at as string).toISOString(),
     lastUsedAt: r.last_used_at ? new Date(r.last_used_at as string).toISOString() : null,
     hourlyLimitUsd,
+    autoBoard,
   }
 }
 

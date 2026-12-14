@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import {
-  createMcpToken, forgetVerifiedMcpToken, getMcpStatus, revokeMcpToken, setMcpHourlyLimitUsd,
+  createMcpToken, forgetVerifiedMcpToken, getMcpStatus, revokeMcpToken, setMcpAutoBoard, setMcpHourlyLimitUsd,
 } from '@/lib/mcp/access'
 import { logEvent } from '@/lib/events'
 
@@ -62,6 +62,11 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Enter an amount from 0 up.' }, { status: 400 })
       }
       await setMcpHourlyLimitUsd(usd)
+      return NextResponse.json(await getMcpStatus(), { headers: noStore })
+    }
+    if (action === 'auto_board') {
+      if (typeof body?.on !== 'boolean') return NextResponse.json({ error: 'Say on or off.' }, { status: 400 })
+      await setMcpAutoBoard(body.on)
       return NextResponse.json(await getMcpStatus(), { headers: noStore })
     }
     return NextResponse.json({ error: 'Unknown action.' }, { status: 400 })

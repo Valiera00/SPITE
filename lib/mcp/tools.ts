@@ -7,23 +7,28 @@
 // What is deliberately absent: anything that deletes, anything that changes
 // settings, anything that reads a key.
 
+import { promises as fsp } from 'node:fs'
+import nodePath from 'node:path'
+import { randomBytes } from 'node:crypto'
 import { NextRequest } from 'next/server'
 import { POST as submitGeneration } from '@/app/api/generate/submit/route'
 import { GET as generationStatus } from '@/app/api/generate/status/route'
 import { POST as cancelGeneration } from '@/app/api/generate/cancel/route'
 import { GET as foldersGet } from '@/app/api/folders/route'
+import { POST as createProjectRoute } from '@/app/api/projects/route'
 import { getDb } from '../db'
 import { getImageModels, getVideoModels, getModelById, type ModelConfig } from '../fal-models'
 import { estimateGenerationCost } from '../fal-cost'
 import { compileMentionsForModel, type FolderType } from '../mention-prompt'
-import { GetObjectCommand } from '@aws-sdk/client-s3'
+import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { providerForEndpoint, resolveRoute } from '../model-routing'
-import { getR2Client, isThumbnailable } from '../r2-upload'
+import { getR2Client, isRasterImage, isThumbnailable } from '../r2-upload'
+import { assetExpiresAt } from '../retention'
 import { estimateSeconds, spokenDuration } from '../generation-timings'
-import { getOrCreateThumbnail, imageSize, renderPreview } from '../thumbnails'
+import { getOrCreateThumbnail, imageSize, originalSize, renderPreview, sizeFromHeader } from '../thumbnails'
 import { labelFromPrompt } from '../auto-name'
-import { getMcpHourlyLimitUsd } from './access'
+import { getMcpAutoBoard, getMcpHourlyLimitUsd } from './access'
 import {
   activateJob, activeBrief, addDraft, addFeedback, claimJobForCheck, dropReservations, finishJob, getJobs, keepDrafts, listDrafts,
   releaseJob, reserveJobs, returnToBrief, startBrief, takeFromBrief,
@@ -189,6 +194,13 @@ async function pictureOf(url: string, size: 'small' | 'large' = 'small'): Promis
     content: { type: 'image', data: webp.toString('base64'), mimeType: 'image/webp' },
     shape: dims ? shapeOf(dims.width, dims.height) : 'unknown',
   }
+}
+
+/** "2304x1728, 4:3" for a stored image, read from its header. Empty when unknown. */
+async function sizeLine(url: string): Promise<string> {
+  const key = r2KeyOf(url)
+  const dims = key ? await originalSize(key) : null
+  return dims ? `${dims.width}x${dims.height}, ${shapeOf(dims.width, dims.height)}` : ''
 }
 
 async function imageOf(url: string, size: 'small' | 'large' = 'small'): Promise<Content | null> {
@@ -472,21 +484,79 @@ const TOOLS: ToolDef[] = [
   {
     name: 'list_projects',
     title: 'List projects',
-    description: 'The projects in this SPITE, most recently edited first. Start here to find the project_id the other tools need.',
+    description: 'The projects in this SPITE, most recently edited first, with when each was last edited (UTC) and how many nodes its board has. Start here to find the project_id the other tools need.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: readOnly,
     run: async () => {
       const rows = await getDb()`
-        SELECT id, name, COALESCE(origin, 'canvas') AS origin, updatedat FROM projects ORDER BY updatedat DESC LIMIT 200
+        SELECT p.id, p.name, COALESCE(p.origin, 'canvas') AS origin, p.updatedat,
+               (SELECT COUNT(*)::int FROM canvas_nodes c WHERE c.projectId = p.id::text) AS nodes
+        FROM projects p ORDER BY p.updatedat DESC LIMIT 200
       `
-      if (rows.length === 0) return [text('There are no projects yet. Create one in SPITE first.')]
+      if (rows.length === 0) return [text('There are no projects yet. Make one with create_project.')]
       return [text(rows.map((r) => ({
         project_id: r.id,
         name: r.name,
         mode: r.origin === 'canvas' ? 'canvas' : 'flow',
-        last_edited: new Date(r.updatedat as string).toISOString().slice(0, 10),
+        last_edited: stamp(new Date(r.updatedat as string).getTime()),
+        board_nodes: Number(r.nodes) || 0,
       })))]
     },
+  },
+
+  {
+    name: 'create_project',
+    title: 'Create a project',
+    description:
+      'Makes a new, empty project and returns its project_id. Use it when the work has no project yet. Check list_projects first so you don’t make a second one with the same purpose. ' +
+      'A canvas project has a board; a flow project is a simple prompt-and-result thread.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'What to call it, e.g. "Arcane style test".' },
+        mode: { type: 'string', enum: ['canvas', 'flow'], description: 'Default canvas.' },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    run: async (args) => {
+      const name = str(args, 'name')!.replace(/\s+/g, ' ').slice(0, 120)
+      const mode = str(args, 'mode', false) || 'canvas'
+      if (mode !== 'canvas' && mode !== 'flow') throw new ToolError('"mode" must be canvas or flow.')
+      // A loop must not fill the dashboard.
+      const recent = await getDb()`SELECT COUNT(*)::int AS n FROM projects WHERE createdat > now() - interval '24 hours'`
+      if (Number(recent[0]?.n) >= 30) throw new ToolError('Thirty projects were made in the last day, which is the limit. Use an existing project.')
+      const res = await createProjectRoute(new NextRequest('http://spite.internal/api/projects', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, origin: mode }),
+      }))
+      const data = (await res.json().catch(() => null)) as { id?: string; name?: string } | null
+      if (!res.ok || !data?.id) throw new ToolError('SPITE couldn’t make the project. Try again.')
+      return [text({ project_id: data.id, name: data.name ?? name, mode, note: 'Empty so far. It’s on the user’s dashboard in SPITE.' })]
+    },
+  },
+
+  {
+    name: 'import_image',
+    title: 'Bring in an image',
+    description:
+      'Brings an image from outside SPITE into a project and returns a draft number, usable at once as input_image, first_frame, end_frame or in reference_images. ' +
+      'Give file_path, the full path of a PNG, JPEG or WebP on the computer SPITE runs on (when SPITE runs on the user’s own computer, that is their disk), ' +
+      'or data, the file as base64, when SPITE runs elsewhere. Up to 40 MB. ' +
+      'By the owner’s setting it also appears on the board as a reference node, so the results made from it are wired to it. Costs nothing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: projectIdProp,
+        file_path: { type: 'string', description: 'Full path to the image file. Give this or data.' },
+        data: { type: 'string', description: 'The image file as base64 (a data: URL is fine). Give this or file_path.' },
+        label: { type: 'string', description: 'A name for it on the board, e.g. "Render, camera 3". Default: the file name.' },
+      },
+      required: ['project_id'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    run: importImage,
   },
 
   {
@@ -519,6 +589,9 @@ const TOOLS: ToolDef[] = [
         // Only what was made through this connection; the board counts above are everything.
         your_drafts: { not_kept: count('draft'), kept_waiting_for_board: count('kept'), kept_and_on_board: count('on_board') },
         jobs_running: jobs.filter((j) => j.state === 'running').length,
+        results_go_to: (await getMcpAutoBoard())
+          ? 'the board, by themselves, wired to what they were made from'
+          : 'the library, until keep_drafts puts chosen ones on the board',
       })]
     },
   },
@@ -732,7 +805,7 @@ const TOOLS: ToolDef[] = [
     title: 'Generate images',
     description:
       'Starts image generations in a project, inside the agreed brief. Each image is its own job and costs money. ' +
-      'Results are DRAFTS: they go to the project’s library, not onto the board. The user picks which to keep (keep_drafts). ' +
+      'Results are numbered drafts. By the owner’s setting they either appear on the board by themselves, wired to the images they were made from, or wait in the library for keep_drafts (get_project says which). ' +
       'Images can be given as inputs, each either a draft number or a board node_id from view_board: input_image is the picture to rework or upscale, ' +
       'reference_images are extra pictures to draw on (on models that take several). Folder references are written as @Tag in the prompt. ' +
       'Returns job ids at once; results come from check_jobs.',
@@ -743,7 +816,7 @@ const TOOLS: ToolDef[] = [
         prompt: { type: 'string', description: 'What to make. May include @Tag folder references. Not needed for upscalers.' },
         model: { type: 'string', description: 'Image model id from list_models.' },
         count: { type: 'integer', minimum: 1, maximum: 20, description: 'How many separate tries in this call. Default 1. For more, call again.' },
-        aspect_ratio: { type: 'string', description: 'One of the model’s aspect ratios. Default: the model’s own.' },
+        aspect_ratio: { type: 'string', description: 'One of the model’s aspect ratios, or "match_input" for the one nearest the input image’s shape. Default: the model’s own.' },
         resolution: { type: 'string', description: 'One of the model’s resolutions (for upscalers: 2x or 4x). Default: the model’s own.' },
         quality: { type: 'string', description: 'One of the model’s qualities, for models that have them.' },
         input_image: { type: ['integer', 'string'], description: 'The image to work from: a draft number or a board node_id.' },
@@ -761,7 +834,7 @@ const TOOLS: ToolDef[] = [
     title: 'Generate videos',
     description:
       'Starts video generations in a project, inside the agreed brief. Each clip is its own job; video costs far more than images, so be exact about length and resolution. ' +
-      'Results are DRAFTS in the project’s library; the user picks which to keep (keep_drafts). You cannot watch video: tell the user to review clips in SPITE. ' +
+      'Results are numbered drafts: on the board by themselves or in the library, by the owner’s setting (get_project says which). You cannot watch video: tell the user to review clips in SPITE. ' +
       'Inputs are each a draft number or a board node_id from view_board: first_frame and end_frame are images the clip starts and ends on, ' +
       'reference_images are pictures of characters or things to keep consistent (on models with folder_references), source_video is a clip for upscalers and video-to-video models. ' +
       'Folder references are written as @Tag in the prompt. list_models says what each model takes. ' +
@@ -774,7 +847,7 @@ const TOOLS: ToolDef[] = [
         model: { type: 'string', description: 'Video model id from list_models.' },
         count: { type: 'integer', minimum: 1, maximum: 10, description: 'How many separate tries in this call. Default 1. For more, call again.' },
         duration: { type: 'string', description: 'One of the model’s durations, e.g. "5s" (or "auto" where offered). Default: the model’s own.' },
-        aspect_ratio: { type: 'string', description: 'One of the model’s aspect ratios. Default: the model’s own.' },
+        aspect_ratio: { type: 'string', description: 'One of the model’s aspect ratios, or "match_input" for the one nearest the input image’s shape. Default: the model’s own.' },
         resolution: { type: 'string', description: 'One of the model’s resolutions. Default: the model’s own.' },
         sound: { type: 'boolean', description: 'Generate sound, on models that can. Default false. May change the price.' },
         first_frame: { type: ['integer', 'string'], description: 'Image the clip starts from: a draft number or a board node_id.' },
@@ -968,8 +1041,10 @@ const TOOLS: ToolDef[] = [
       const [draft] = await listDrafts(project.id, { numbers: [number] })
       if (!draft) throw new ToolError(`There is no draft ${number} in this project (it may have been cleared from the library).`)
       if (draft.type === 'video') return [text(draftView(draft)), text(`Draft ${draft.number} ${VIDEO_NOTE}`)]
-      const img = await imageOf(draft.url, size)
-      return img ? [text(draftView(draft)), img] : [text(draftView(draft)), text('This draft can’t be shown as an image here.')]
+      const pic = await pictureOf(draft.url, size)
+      if (!pic) return [text(draftView(draft)), text('This draft can’t be shown as an image here.')]
+      const pixels = pic.pixels || (await sizeLine(draft.url))
+      return [text({ ...draftView(draft), ...(pixels ? { pixels } : {}), shape: pic.shape }), pic.content]
     },
   },
 
@@ -977,7 +1052,7 @@ const TOOLS: ToolDef[] = [
     name: 'keep_drafts',
     title: 'Keep drafts',
     description:
-      'Puts drafts the user chose onto the project’s board. Call it only for drafts the user said to keep. ' +
+      'Puts drafts the user chose onto the project’s board. Call it only for drafts the user said to keep. When results go to the board by themselves (get_project) this is only needed for a draft that was taken off the board and is wanted back. ' +
       'They appear as nodes the next time the project’s canvas is open in SPITE (within seconds if it is open now), and stop counting down toward library cleanup. ' +
       'Nothing is removed by this: drafts that aren’t kept simply stay in the library.',
     inputSchema: {
@@ -1011,6 +1086,79 @@ const TOOLS: ToolDef[] = [
     },
   },
 ]
+
+// ---------------------------------------------------------------------------
+// import_image
+// ---------------------------------------------------------------------------
+
+const IMPORT_MAX_BYTES = 40 * 1024 * 1024
+
+async function importImage(args: Args): Promise<Content[]> {
+  const project = await requireProject(args)
+  const filePath = str(args, 'file_path', false)
+  const data = str(args, 'data', false)
+  if (!!filePath === !!data) throw new ToolError('Give either "file_path" or "data".')
+
+  let bytes: Buffer
+  let baseName: string
+  if (filePath) {
+    if (process.env.VERCEL) throw new ToolError('This SPITE doesn’t run on the user’s computer, so it can’t read their files. Send the image as "data" instead.')
+    if (!nodePath.isAbsolute(filePath)) throw new ToolError('"file_path" must be a full path, e.g. C:\\Users\\me\\render.png.')
+    // Images only: the name is checked before anything is opened, and the
+    // contents after, so no other kind of file can be read through this.
+    if (!/\.(png|jpe?g|webp)$/i.test(filePath)) throw new ToolError('Only PNG, JPEG or WebP files can be brought in.')
+    // Every way of failing gets the same answer: whether some other file
+    // exists on the computer is none of the caller’s business.
+    const unreadable = new ToolError('No PNG, JPEG or WebP image could be read at that path.')
+    try {
+      const info = await fsp.stat(filePath)
+      if (!info.isFile()) throw unreadable
+      if (info.size > IMPORT_MAX_BYTES) throw new ToolError('That image is over 40 MB.')
+      bytes = await fsp.readFile(filePath)
+    } catch (err) {
+      if (err instanceof ToolError) throw err
+      throw unreadable
+    }
+    if (!isRasterImage(bytes)) throw unreadable
+    baseName = nodePath.basename(filePath).replace(/\.[^.]+$/, '')
+  } else {
+    const b64 = data!.replace(/^data:[^,]*,/, '').replace(/\s+/g, '')
+    if (b64.length > Math.ceil(IMPORT_MAX_BYTES * 4 / 3) + 8) throw new ToolError('That image is over 40 MB.')
+    bytes = Buffer.from(b64, 'base64')
+    if (!isRasterImage(bytes)) throw new ToolError('"data" isn’t a PNG, JPEG or WebP image.')
+    baseName = 'image'
+  }
+
+  // The real type comes from the contents, not the name.
+  const ext = bytes[0] === 0x89 ? 'png' : bytes[0] === 0xff ? 'jpg' : 'webp'
+  const contentType = ext === 'png' ? 'image/png' : ext === 'jpg' ? 'image/jpeg' : 'image/webp'
+  const label = (str(args, 'label', false) || baseName).replace(/\s+/g, ' ').slice(0, 120) || 'Imported image'
+  const safe = label.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 80) || 'image'
+  const key = `uploads/${Date.now()}-${randomBytes(3).toString('hex')}-${safe}.${ext}`
+  await getR2Client().send(new PutObjectCommand({ Bucket: process.env.R2_BUCKET_NAME!, Key: key, Body: bytes, ContentType: contentType }))
+  const url = `${PROXY_PREFIX}${key}`
+
+  // Into the library as an upload, like a file dropped on the board.
+  const sql = getDb()
+  const assetId = `asset-${Date.now()}-${randomBytes(5).toString('hex')}`
+  const expires = await assetExpiresAt(project.id)
+  await sql`
+    INSERT INTO generation_history (id, type, model, prompt, r2_url, is_upload, used_in_canvas, created_at, expires_at, project_id)
+    VALUES (${assetId}, 'image', 'upload', ${label}, ${url}, true, false, CURRENT_TIMESTAMP, ${expires}, ${project.id})
+  `
+  const number = await addDraft(project.id, assetId, null, 'import')
+  const toBoard = await getMcpAutoBoard()
+  if (toBoard) await keepDrafts(project.id, [number])
+
+  const dims = sizeFromHeader(bytes)
+  return [text({
+    draft: number,
+    label,
+    ...(dims ? { pixels: `${dims.width}x${dims.height}`, shape: shapeOf(dims.width, dims.height) } : {}),
+    where: toBoard ? 'In the library, and on the board as a reference node the next time the canvas is open.' : 'In the library.',
+    use_as: `input_image: ${number} (or first_frame / end_frame / reference_images)`,
+  })]
+}
 
 // ---------------------------------------------------------------------------
 // list_models
@@ -1120,7 +1268,9 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
     if (!options.includes(v)) throw new ToolError(`${model.name} doesn’t offer ${label} "${v}". Options: ${options.join(', ')}.`)
     return v
   }
-  const aspectRatio = pick('aspect_ratio', model.aspectRatios, model.defaultAspectRatio, 'aspect ratio')
+  // "match_input": settled once the input image is known (below).
+  const matchInput = str(args, 'aspect_ratio', false) === 'match_input'
+  let aspectRatio = matchInput ? model.defaultAspectRatio : pick('aspect_ratio', model.aspectRatios, model.defaultAspectRatio, 'aspect ratio')
   const resolution = pick('resolution', model.resolutions, model.defaultResolution, 'resolution')
   const quality = kind === 'image' ? pick('quality', model.qualities, model.defaultQuality, 'quality') : undefined
   const duration = kind === 'video' ? pick('duration', model.durations, model.defaultDuration, 'duration') : undefined
@@ -1194,7 +1344,8 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
     }
   }
 
-  interface Input { from: string; url: string; seconds?: number }
+  // `wire` says where the input lives, so the result can be wired to it on the board.
+  interface Input { from: string; url: string; seconds?: number; wire: { node?: string; asset?: string } }
   let board: BoardItem[] | null = null
   const resolveInput = async (value: unknown, key: string, want: 'image' | 'video'): Promise<Input> => {
     const a = (t: string) => (t === 'video' ? 'a video' : t === 'audio' ? 'a sound' : 'an image')
@@ -1204,14 +1355,14 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
       const [draft] = await listDrafts(project.id, { numbers: [asNumber] })
       if (!draft) throw new ToolError(`There is no draft ${asNumber} in this project.`)
       if (draft.type !== want) throw new ToolError(`Draft ${asNumber} is ${a(draft.type)}; "${key}" needs ${a(want)}.`)
-      return { from: `draft ${asNumber}`, url: draft.url, seconds: Number.parseInt(String(draft.settings.duration ?? ''), 10) || undefined }
+      return { from: `draft ${asNumber}`, url: draft.url, seconds: Number.parseInt(String(draft.settings.duration ?? ''), 10) || undefined, wire: { asset: draft.assetId } }
     }
     if (typeof value !== 'string' || !value.trim()) throw new ToolError(`"${key}" must be a draft number or a board node_id.`)
     board = board ?? (await boardItems(project.id))
     const node = board.find((b) => b.nodeId === value.trim())
     if (!node) throw new ToolError(`"${key}": there is no node "${value}" with media on this board. Call view_board for the ids.`)
     if (node.kind !== want) throw new ToolError(`Node "${node.nodeId}" is ${a(node.kind)}; "${key}" needs ${a(want)}.`)
-    return { from: `node ${node.nodeId}`, url: node.url, seconds: Number.parseInt(String(node.settings.duration ?? ''), 10) || undefined }
+    return { from: `node ${node.nodeId}`, url: node.url, seconds: Number.parseInt(String(node.settings.duration ?? ''), 10) || undefined, wire: { node: node.nodeId } }
   }
   const first = imageArg !== undefined ? await resolveInput(imageArg, imageKey, 'image') : undefined
   const end = endArg !== undefined ? await resolveInput(endArg, 'end_frame', 'image') : undefined
@@ -1224,6 +1375,7 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
   // along where the model takes several. On a video node the first frame is its
   // own input and wired references come before folder references.
   let primary = first
+  let matchNote: string | null = null
   let extras = refs
   if (kind === 'image') {
     const every = [...(first ? [first] : []), ...refs]
@@ -1234,6 +1386,32 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
       throw new ToolError(`${model.name} accepts one input image, and ${every.length} were given. Give one, or pick a model whose folder_references is "several".`)
     }
   }
+  if (matchInput) {
+    if (!primary) throw new ToolError(`"match_input" needs an input picture: pass "${imageKey}".`)
+    if (!model.aspectRatios.length) throw new ToolError(`${model.name} takes its shape from the input already. Leave "aspect_ratio" out.`)
+    const key = r2KeyOf(primary.url)
+    const dims = key ? await originalSize(key) : null
+    if (!dims) throw new ToolError('The input picture’s size can’t be read, so its shape can’t be matched. Name an aspect ratio instead.')
+    const want = dims.width / dims.height
+    const ratios = model.aspectRatios
+      .map((r) => { const [a, b] = r.split(':').map(Number); return { r, v: a / b } })
+      .filter((x) => Number.isFinite(x.v) && x.v > 0)
+    if (!ratios.length) throw new ToolError(`${model.name} has no fixed aspect ratios to match against. Leave "aspect_ratio" out.`)
+    const best = ratios.reduce((p, c) => (Math.abs(Math.log(c.v / want)) < Math.abs(Math.log(p.v / want)) ? c : p))
+    aspectRatio = best.r
+    const off = Math.abs(best.v / want - 1)
+    matchNote = off < 0.01
+      ? `Shape matched to the input: ${best.r} (input ${dims.width}x${dims.height}).`
+      : `The input is ${dims.width}x${dims.height} (${shapeOf(dims.width, dims.height)}); ${model.name}’s nearest shape is ${best.r}, ${Math.round(off * 100)}% off, so the result won’t line up exactly with the input.`
+  }
+  // How the result hangs together with its inputs on the board.
+  const wires = [
+    ...(primary ? [{ role: kind === 'video' ? 'first_frame' : 'input', ...primary.wire }] : []),
+    ...(end ? [{ role: 'end_frame', ...end.wire }] : []),
+    ...extras.map((x) => ({ role: 'reference', ...x.wire })),
+    ...(sourceVideo ? [{ role: 'source_video', ...sourceVideo.wire }] : []),
+  ]
+
   const slotsAhead = kind === 'video'
     ? extras.length
     : model.imageParam === 'image_urls' ? (primary ? 1 : 0) + extras.length : primary ? 1 : 0
@@ -1257,7 +1435,7 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
   const compiled = compileMentionsForModel(prompt, [], folders, model, slotsAhead)
   const refGroups = [...extras.map((x) => ({ urls: [x.url] })), ...compiled.refGroups]
   const hasRefs = refGroups.length > 0
-  const notes: string[] = []
+  const notes: string[] = matchNote ? [matchNote] : []
   // Refuse rather than send a paid job whose prompt talks about a reference
   // picture the model never receives.
   const support = refSupport(model)
@@ -1342,6 +1520,7 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
       ...(end ? { endFrame: end.from } : {}),
       ...(extras.length ? { references: extras.map((x) => x.from) } : {}),
       ...(sourceVideo ? { sourceVideo: sourceVideo.from } : {}),
+      ...(wires.length ? { wires } : {}),
     },
     estimatedUsd: price,
     count,
@@ -1470,6 +1649,9 @@ async function checkOne(job: Job): Promise<{ report: JobReport; newDrafts: numbe
         if (rows.length) numbers.push(await addDraft(job.projectId, String(rows[0].id), job.id))
       }
       await finishJob(job.id, 'done', numbers.length ? undefined : 'finished, but the result could not be saved to the library')
+      // Straight onto the board, wired to its inputs, unless the owner chose
+      // to pick results by hand (Settings → Claude connection).
+      if (numbers.length && (await getMcpAutoBoard())) await keepDrafts(job.projectId, numbers)
       return numbers.length
         ? { report: { job_id: job.id, state: 'done', drafts: numbers }, newDrafts: numbers }
         : { report: { job_id: job.id, state: 'done', note: 'It finished, but the result could not be saved to the library.' }, newDrafts: [] }
@@ -1597,7 +1779,8 @@ async function checkJobs(args: Args): Promise<Content[]> {
         continue
       }
       const img = await imageOf(d.url)
-      if (img) out.push(text(`Draft ${d.number}`), img)
+      const size = await sizeLine(d.url)
+      if (img) out.push(text(`Draft ${d.number}${size ? ` · ${size}` : ''}`), img)
     }
     if (show.length > 8) out.push(text(`${show.length - 8} more finished; see them with list_drafts or view_draft.`))
   }
@@ -1652,14 +1835,14 @@ async function cancelJobs(args: Args): Promise<Content[]> {
 // ---------------------------------------------------------------------------
 
 export const SERVER_INSTRUCTIONS =
-  'SPITE is a canvas app for AI filmmaking. Through these tools you work in the owner’s projects: look around, generate images and video, and put the results they choose on the board.\n' +
+  'SPITE is a canvas app for AI filmmaking. Through these tools you work in the owner’s projects: look around, bring in images, generate images and video, and get the results onto the board.\n' +
   'How to work:\n' +
-  '1. Find the project (list_projects, get_project). Look at what is already there before proposing anything: view_board for the images and clips on the board, view_folder for reference folders.\n' +
+  '1. Find the project (list_projects, get_project), or make one (create_project). Look at what is already there before proposing anything: view_board for the images and clips on the board, view_folder for reference folders. To use a file from outside SPITE, bring it in with import_image.\n' +
   '2. Before generating anything, agree a brief with the user: what you will make, how many tries, which models and settings, and what each costs (list_models). Record it with agree_brief only after they say yes. Inside the brief, work freely; for anything beyond it, ask first.\n' +
-  '3. generate_images or generate_videos, then check_jobs. Anything on the board or any earlier draft can be an input (a board node_id or a draft number). Results are drafts in the project’s library. Look at image drafts and say what you think. You cannot watch video: ask the user to review clips in SPITE.\n' +
-  '4. The user decides what is kept. keep_drafts puts those on the board.\n' +
+  '3. generate_images or generate_videos, then check_jobs. Anything on the board or any earlier draft can be an input (a board node_id or a draft number). Results are numbered drafts. Look at image drafts and say what you think. You cannot watch video: ask the user to review clips in SPITE.\n' +
+  '4. Depending on the owner’s setting (get_project says which), results either appear on the board by themselves, wired to what they were made from, or wait in the library until keep_drafts puts the ones the user wants there.\n' +
   'When a tool here gets in your way (refuses what it shouldn’t, tells you something wrong, or is missing what you need), file it with send_feedback and tell the user you did; then carry on.\n' +
-  'Generation costs the user real money, video most of all: quote prices per image and per clip, and never start more than was agreed. You cannot delete or change anything on the board, and cannot change settings. To bring in a file from outside, the user drops it on the board in SPITE, and it then shows up in view_board.'
+  'Generation costs the user real money, video most of all: quote prices per image and per clip, and never start more than was agreed. You cannot delete or change anything on the board, and cannot change settings.'
 
 export function listTools() {
   return TOOLS.map(({ name, title, description, inputSchema, annotations }) => ({ name, title, description, inputSchema, annotations }))

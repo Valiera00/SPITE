@@ -528,6 +528,7 @@ function CanvasInner({ projectId }: { projectId: string }) {
     screenToFlowPosition,
     saveStatus,
     revRef: canvasRevRef,
+    focus: (ids) => fitView({ nodes: ids.map((id) => ({ id })), duration: 400, padding: 0.4 }),
   })
 
   // Scene handlers. Name = highest existing "Scene N" + 1 so deletes

@@ -305,9 +305,13 @@ How it behaves:
 - **A brief first.** Claude can't generate until it has recorded a brief you
   agreed to (how many images and videos, which models, a price ceiling for
   each). SPITE enforces it; going beyond it needs a new brief.
-- **Drafts, then keeps.** What Claude makes lands in the project's library as
-  numbered drafts. Only the ones you tell it to keep go on the board, the next
-  time that canvas is open.
+- **Everything on the board, wired up.** What Claude makes, and images it
+  brings in, appear on the board the next time that canvas is open, each wired
+  to whatever it was made from, so every step can be seen and run again. Prefer
+  to pick? Turn that off in Settings, and results wait in the library as
+  numbered drafts until you tell Claude which to keep.
+- **Bring in files, start projects.** Claude can bring an image in from your
+  computer (or as data when SPITE is hosted) and make a new project.
 - **Its own spend ceiling.** A per-hour limit for Claude (Settings, default
   $5), on top of the normal spend gate. Claude can't change it. This is the
   hard limit: the brief keeps Claude to what you agreed, but Claude is the one
