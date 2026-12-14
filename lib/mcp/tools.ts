@@ -1104,6 +1104,8 @@ async function importImage(args: Args): Promise<Content[]> {
   if (filePath) {
     if (process.env.VERCEL) throw new ToolError('This SPITE doesn’t run on the user’s computer, so it can’t read their files. Send the image as "data" instead.')
     if (!nodePath.isAbsolute(filePath)) throw new ToolError('"file_path" must be a full path, e.g. C:\\Users\\me\\render.png.')
+    // The path is the user's own file, chosen at run time: the comments below
+    // tell the bundler not to pull the project into the server build over it.
     // Images only: the name is checked before anything is opened, and the
     // contents after, so no other kind of file can be read through this.
     if (!/\.(png|jpe?g|webp)$/i.test(filePath)) throw new ToolError('Only PNG, JPEG or WebP files can be brought in.')
@@ -1111,10 +1113,10 @@ async function importImage(args: Args): Promise<Content[]> {
     // exists on the computer is none of the caller’s business.
     const unreadable = new ToolError('No PNG, JPEG or WebP image could be read at that path.')
     try {
-      const info = await fsp.stat(filePath)
+      const info = await fsp.stat(/* turbopackIgnore: true */ filePath)
       if (!info.isFile()) throw unreadable
       if (info.size > IMPORT_MAX_BYTES) throw new ToolError('That image is over 40 MB.')
-      bytes = await fsp.readFile(filePath)
+      bytes = await fsp.readFile(/* turbopackIgnore: true */ filePath)
     } catch (err) {
       if (err instanceof ToolError) throw err
       throw unreadable

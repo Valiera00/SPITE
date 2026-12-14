@@ -15,4 +15,7 @@ overrides:
   postcss@<8.5.23: '>=8.5.23'
   nanoid@<3.3.17: '>=3.3.17'
   browserslist@<4.28.7: '>=4.28.7'
+  # fast-xml-parser (via the S3 client): quadratic-time parsing advisories
+  # GHSA-474x-hrwr-fgx4 and GHSA-7cfw-w2rf-f3jc, fixed in 5.12.1.
+  fast-xml-parser@<5.12.1: '>=5.12.1'
   sharp: '>=0.35.5'
