@@ -46,6 +46,8 @@ export async function POST(request: NextRequest) {
     // the model maker's own API can't take the job, refuse it instead of
     // sending it to fal at fal's higher price.
     noFallback,
+    // Optional mask for models that take one (lib/fal-models.ts maskParam).
+    maskUrl,
   } = await request.json()
 
   if (!modelId) {
@@ -171,6 +173,12 @@ export async function POST(request: NextRequest) {
     toFalFetchableUrl(referenceImageUrl),
     toFalFetchableUrl(endImageUrl),
   ])
+  // A mask marks part of the input image, so it means nothing without one.
+  if (maskUrl && (!model.maskParam || !referenceImageUrl)) {
+    await rollbackSpend(reservation.ledgerId)
+    return NextResponse.json({ error: model.maskParam ? 'A mask needs the image it applies to.' : `${model.name} doesn’t take a mask.` }, { status: 400 })
+  }
+  const maskSigned = maskUrl && typeof maskUrl === 'string' ? await toFalFetchableUrl(maskUrl) : undefined
   // Accept either grouped refs (preferred) or the legacy flat list. Sign
   // every URL per-group so the structure can be preserved for
   // element-based models (Kling v3 elements).
@@ -257,6 +265,7 @@ export async function POST(request: NextRequest) {
     // Kling 2.6 voice IDs (comma-separated string). buildModelInput
     // parses, dedupes, and caps at 2 per fal's documented max.
     voiceIds: settings?.voiceIds,
+    maskUrl: maskSigned || undefined,
   })
 
   // Batch image count — image models only (video models produce one clip).

@@ -42,6 +42,13 @@ const COST_TABLE: Record<string, CostEntry> = {
   'nano-banana-2':       { unit: 'image', price: 0.16,
                            byTier: { '0.5K': 0.06, '1K': 0.08, '2K': 0.12, '4K': 0.16 } },
   // Nano Banana Pro: flat $0.15, except "4K outputs charged at double".
+  // Nano Banana 3: billed by tokens on fal ($35.294 per million output-image
+  // tokens, plus input and thinking tokens). fal's own comparison counts a 2K
+  // image as 1,680 output tokens (about $0.059) and an 8K run at about $0.40.
+  // These ceilings leave room for thinking and input images until real runs
+  // confirm the figures.
+  'nano-banana-3':       { unit: 'image', price: 0.45,
+                           byTier: { '1K': 0.06, '2K': 0.09, '4K': 0.18, '8K': 0.45 } },
   'nano-banana-pro':     { unit: 'image', price: 0.30,
                            byTier: { '1K': 0.15, '2K': 0.15, '4K': 0.30 } },
   'flux-schnell':        { unit: 'image', price: 0.003 },

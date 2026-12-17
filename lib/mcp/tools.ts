@@ -820,6 +820,7 @@ const TOOLS: ToolDef[] = [
         resolution: { type: 'string', description: 'One of the model’s resolutions (for upscalers: 2x or 4x). Default: the model’s own.' },
         quality: { type: 'string', description: 'One of the model’s qualities, for models that have them.' },
         input_image: { type: ['integer', 'string'], description: 'The image to work from: a draft number or a board node_id.' },
+        mask_image: { type: ['integer', 'string'], description: 'Only for models whose list_models entry has mask: a black-and-white PNG exactly the size of input_image, white where the picture may change and black where it must stay as it is. A draft number or board node_id (bring a file in with import_image first).' },
         reference_images: { type: 'array', maxItems: 10, items: { type: ['integer', 'string'] }, description: 'More images to draw on, as draft numbers or board node_ids. They come after input_image and before any @Tag folders: refer to them in the prompt as "reference image 2", "reference image 3" and so on.' },
       },
       required: ['project_id', 'model'],
@@ -1199,6 +1200,7 @@ async function listModels(args: Args): Promise<Content[]> {
       out.push({
         ...common,
         ...(m.qualities?.length ? { qualities: m.qualities, default_quality: m.defaultQuality } : {}),
+        ...(m.maskParam ? { mask: 'optional (mask_image): repaint only the white area of input_image, everything else stays exactly as it is' } : {}),
         input_image: !takesImage(m) ? 'no' : needsImage(m) ? 'required' : refSupport(m) === 'one' ? 'optional (the one picture this model takes: not together with a folder)' : 'optional',
         price_per_image: price,
       })
@@ -1406,12 +1408,28 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
       ? `Shape matched to the input: ${best.r} (input ${dims.width}x${dims.height}).`
       : `The input is ${dims.width}x${dims.height} (${shapeOf(dims.width, dims.height)}); ${model.name}’s nearest shape is ${best.r}, ${Math.round(off * 100)}% off, so the result won’t line up exactly with the input.`
   }
+  // A mask: a black-and-white PNG the exact size of the input image.
+  let mask: Input | undefined
+  if (kind === 'image' && args.mask_image !== undefined && args.mask_image !== null) {
+    if (!model.maskParam) throw new ToolError(`${model.name} doesn’t take a mask. Pick a model whose list_models entry has mask.`)
+    if (!primary) throw new ToolError('A mask needs the picture it applies to: pass "input_image".')
+    mask = await resolveInput(args.mask_image, 'mask_image', 'image')
+    const maskKey = r2KeyOf(mask.url), baseKey = r2KeyOf(primary.url)
+    if (!maskKey || !/\.png$/i.test(maskKey)) throw new ToolError('The mask has to be a PNG (lossless), with white where the picture may change and black where it stays.')
+    const [md, bd] = await Promise.all([originalSize(maskKey), baseKey ? originalSize(baseKey) : Promise.resolve(null)])
+    if (!md || !bd) throw new ToolError('The size of the mask or the input picture can’t be read, so they can’t be checked against each other.')
+    if (md.width !== bd.width || md.height !== bd.height) {
+      throw new ToolError(`The mask is ${md.width}x${md.height} but the input picture is ${bd.width}x${bd.height}; they must be exactly the same size.`)
+    }
+  }
+
   // How the result hangs together with its inputs on the board.
   const wires = [
     ...(primary ? [{ role: kind === 'video' ? 'first_frame' : 'input', ...primary.wire }] : []),
     ...(end ? [{ role: 'end_frame', ...end.wire }] : []),
     ...extras.map((x) => ({ role: 'reference', ...x.wire })),
     ...(sourceVideo ? [{ role: 'source_video', ...sourceVideo.wire }] : []),
+    ...(mask ? [{ role: 'mask', ...mask.wire }] : []),
   ]
 
   const slotsAhead = kind === 'video'
@@ -1522,6 +1540,7 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
       ...(end ? { endFrame: end.from } : {}),
       ...(extras.length ? { references: extras.map((x) => x.from) } : {}),
       ...(sourceVideo ? { sourceVideo: sourceVideo.from } : {}),
+      ...(mask ? { mask: mask.from } : {}),
       ...(wires.length ? { wires } : {}),
     },
     estimatedUsd: price,
@@ -1543,6 +1562,7 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
     // at fal's higher price if that route is down.
     noFallback: true,
     referenceImageUrl: primary?.url,
+    ...(mask ? { maskUrl: mask.url } : {}),
     endImageUrl: end?.url,
     referenceGroups: hasRefs ? refGroups : undefined,
     settings: kind === 'video'

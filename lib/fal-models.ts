@@ -10,6 +10,9 @@ export interface ModelConfig {
   falModel: string
   editModel?: string            // fal endpoint to use when a reference image is supplied
   imageParam?: 'image_url' | 'image_urls' | 'start_image_url'  // how the reference image is passed (default image_url)
+  // Takes a black-and-white PNG the size of the input image: white may change,
+  // black stays exactly as it is (Nano Banana 3). Sent only with an input image.
+  maskParam?: 'mask_url'
   // Reference-image support (subject/style refs, distinct from first/end frame):
   referenceParam?: 'image_urls' | 'elements' | 'input_image_urls' | 'subject_reference_image_url' | 'reference_image_urls'
   referenceModel?: string       // separate endpoint for references (omit if refs ride the editModel, e.g. Kling v3 elements)
@@ -96,6 +99,26 @@ export const FAL_MODELS: ModelConfig[] = [
     defaultAspectRatio: '1:1',
     defaultResolution: '1K',
     description: 'Higher quality multimodal generation'
+  },
+
+  // Nano Banana 3 (Google, 8 Dec 2026), on fal under google/ rather than
+  // fal-ai/. Endpoint IDs and inputs checked against fal's OpenAPI. Up to 8K;
+  // edits take an optional mask (white = may change, black = kept as is).
+  // Billed by tokens: see lib/fal-cost.ts.
+  {
+    id: 'nano-banana-3',
+    name: 'Nano Banana 3',
+    falModel: 'google/nano-banana-3',
+    editModel: 'google/nano-banana-3/edit',
+    imageParam: 'image_urls',
+    maskParam: 'mask_url',
+    category: 'image',
+    inputTypes: ['text', 'image'],
+    aspectRatios: ['auto', '21:9', '16:9', '3:2', '4:3', '5:4', '1:1', '4:5', '3:4', '2:3', '9:16', '4:1', '1:4', '8:1', '1:8'],
+    resolutions: ['1K', '2K', '4K', '8K'],
+    defaultAspectRatio: 'auto',
+    defaultResolution: '1K',
+    description: 'Google’s newest: precise edits that leave the rest alone, masks, transparent backgrounds, up to 8K'
   },
   
   {
@@ -903,6 +926,8 @@ export function buildModelInput(
     // IDs from the create-voice endpoint. Server splits into array;
     // max 2 used by fal even if more supplied.
     voiceIds?: string
+    // Mask for models with maskParam (already a fetchable URL).
+    maskUrl?: string
   } = {}
 ): Record<string, any> {
   const input: Record<string, any> = {}
@@ -1081,6 +1106,11 @@ export function buildModelInput(
       }
     }
     if (options.seed !== undefined) input.seed = options.seed
+    if (model.id === 'nano-banana-3') {
+      // An 8K PNG is about 100 MB; JPEG is half that and comes back sooner.
+      if (input.resolution === '8K') input.output_format = 'jpeg'
+      if (options.maskUrl && model.maskParam) input[model.maskParam] = options.maskUrl
+    }
     return input
   }
 
