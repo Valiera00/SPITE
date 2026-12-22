@@ -877,6 +877,25 @@ export const FAL_MODELS: ModelConfig[] = [
     defaultResolution: '2x',
     description: 'Fast, cheap classic upscaler (Real-ESRGAN). Best on already-clean source where you just need more pixels.'
   },
+  // Nano Banana 3's own upscaler. Nano Banana 3 draws natively at 1K and 2K
+  // and masked edits fail at 4K, so the way to a big masked result is: edit
+  // at 2K, then upscale here. Resolutions are target tiers, not factors;
+  // fal says 8K needs at least a 2K input. Billed by tokens (lib/fal-cost.ts).
+  {
+    id: 'nano-banana-3-upscale',
+    name: 'Nano Banana 3 Upscale',
+    falModel: 'google/nano-banana-3/upsample',
+    editModel: 'google/nano-banana-3/upsample',
+    imageParam: 'image_urls',
+    category: 'image',
+    inputTypes: ['image'],
+    aspectRatios: [],
+    resolutions: ['2K', '4K', '8K'],
+    optionalPrompt: true,
+    defaultAspectRatio: '1:1',
+    defaultResolution: '4K',
+    description: 'Google’s upscaler for Nano Banana 3: takes a picture to 2K, 4K or 8K and keeps everything where it is. Edit at 2K, then upscale here.'
+  },
 ]
 
 // Helper functions
@@ -1035,6 +1054,15 @@ export function buildModelInput(
   if (model.id === 'clarity-image-upscale') {
     input.upscale_factor = options.resolution === '4x' ? 4 : 2
     if (prompt && prompt.trim()) input.prompt = prompt
+    return input
+  }
+  if (model.id === 'nano-banana-3-upscale') {
+    // One picture in, one out: never folder refs, never a prompt (the
+    // endpoint takes neither).
+    if (input.image_urls) input.image_urls = input.image_urls.slice(0, 1)
+    input.resolution = options.resolution && model.resolutions?.includes(options.resolution) ? options.resolution : model.defaultResolution
+    // An 8K PNG is about 100 MB; JPEG is half that and comes back sooner.
+    if (input.resolution === '8K') input.output_format = 'jpeg'
     return input
   }
   if (model.id === 'esrgan-image-upscale') {

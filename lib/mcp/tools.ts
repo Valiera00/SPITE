@@ -1200,7 +1200,7 @@ async function listModels(args: Args): Promise<Content[]> {
       out.push({
         ...common,
         ...(m.qualities?.length ? { qualities: m.qualities, default_quality: m.defaultQuality } : {}),
-        ...(m.maskParam ? { mask: 'optional (mask_image): repaint only the white area of input_image, everything else stays exactly as it is' } : {}),
+        ...(m.maskParam ? { mask: 'optional (mask_image): repaint only the white area of input_image, everything else stays exactly as it is. Masked edits work at 1K and 2K; for a bigger result, edit at 2K and then upscale with nano-banana-3-upscale' } : {}),
         input_image: !takesImage(m) ? 'no' : needsImage(m) ? 'required' : refSupport(m) === 'one' ? 'optional (the one picture this model takes: not together with a folder)' : 'optional',
         price_per_image: price,
       })

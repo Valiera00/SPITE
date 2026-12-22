@@ -49,6 +49,10 @@ const COST_TABLE: Record<string, CostEntry> = {
   // confirm the figures.
   'nano-banana-3':       { unit: 'image', price: 0.45,
                            byTier: { '1K': 0.06, '2K': 0.09, '4K': 0.18, '8K': 0.45 } },
+  // Nano Banana 3 Upscale: same token rates as Nano Banana 3, no thinking.
+  // Ceilings matching Nano Banana 3's until real runs show the cost.
+  'nano-banana-3-upscale': { unit: 'image', price: 0.45,
+                           byTier: { '2K': 0.09, '4K': 0.18, '8K': 0.45 } },
   'nano-banana-pro':     { unit: 'image', price: 0.30,
                            byTier: { '1K': 0.15, '2K': 0.15, '4K': 0.30 } },
   'flux-schnell':        { unit: 'image', price: 0.003 },
