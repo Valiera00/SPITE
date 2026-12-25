@@ -10,19 +10,21 @@ import { ControlSelect } from './control-select'
 import { HandleIcon, StatusBadge, type GenerationStatus } from './image-node'
 import { ConnectedInputs } from '../connected-inputs'
 import { Lightbox } from '../lightbox'
-import { Model3dStill } from '../model-viewer'
+import { ModelInNode } from '../model-viewer'
 import { labelFromPrompt, DEFAULT_3D_LABEL } from '@/lib/auto-name'
 import { get3dModels, getModelById } from '@/lib/fal-models'
 import { estimateGenerationCost, formatUSD, COST_CONFIRM_THRESHOLD_USD } from '@/lib/fal-cost'
-import { faceCountLabel, VIEW_LABELS } from '@/lib/model3d'
+import { cleanExtras3d, faceCountLabel, STYLES_3D, TEXTURE_FORMATS_3D, VIEW_LABELS, type Extras3d } from '@/lib/model3d'
 import { thumbUrl } from '@/lib/asset-url'
 import { resolveNodeMediaUrl } from '@/lib/node-media'
 
 // Makes a 3D model from a front picture (with, if you have them, pictures of
 // the other sides) or from a description. The result is a GLB file: the node
-// shows a still of it, and opens it in a viewer you can turn.
+// shows a light copy you can turn (or a picture: Settings → Performance), and
+// opens the full one in a viewer.
 
 const MODELS = get3dModels()
+const CREASES = [{ value: 0, label: 'Off' }, { value: 0.3, label: 'Light' }, { value: 0.6, label: 'Medium' }, { value: 1, label: 'Strong' }]
 const QUALITY_LABELS: Record<string, string> = { textured: 'Textured', geometry: 'Shape only' }
 // 3D takes minutes. Past this the node stops asking, but keeps the job so it
 // can be checked again.
@@ -81,6 +83,8 @@ function Model3dNodeImpl({ id, data, selected }: NodeProps) {
   const [resolution, setResolution] = useState((data.resolution as string) || model.defaultResolution || '4k')
   const [faceCount, setFaceCount] = useState((data.faceCount as number) || model.defaultFaceCount || 500_000)
   const [pbr, setPbr] = useState(data.pbr === true)
+  const [extras, setExtras] = useState<Extras3d>(() => cleanExtras3d(data.extras))
+  const [moreOpen, setMoreOpen] = useState(false)
   const [views, setViews] = useState<Record<string, string>>((data.views as Record<string, string>) || {})
   const [outputUrl, setOutputUrl] = useState<string | null>((data.outputUrl as string) || null)
   // Boards unmount nodes that scroll out of view: come back as we were.
@@ -126,8 +130,8 @@ function Model3dNodeImpl({ id, data, selected }: NodeProps) {
 
   // --- Saving ---------------------------------------------------------------
   useEffect(() => {
-    patch({ prompt, modelId, quality, resolution, faceCount, pbr, views, outputUrl, status, error, submittedAt })
-  }, [prompt, modelId, quality, resolution, faceCount, pbr, views, outputUrl, status, error, submittedAt, patch])
+    patch({ prompt, modelId, quality, resolution, faceCount, pbr, extras, views, outputUrl, status, error, submittedAt })
+  }, [prompt, modelId, quality, resolution, faceCount, pbr, extras, views, outputUrl, status, error, submittedAt, patch])
 
   const clearPending = useCallback(() => {
     patch({ pendingRequestId: undefined, pendingFalEndpoint: undefined, pendingStartedAt: undefined, pendingName: undefined })
@@ -247,7 +251,7 @@ function Model3dNodeImpl({ id, data, selected }: NodeProps) {
           prompt: fromPicture ? '' : words,
           referenceImageUrl: fronts[0]?.url,
           settings: {
-            quality, resolution, faceCount, pbr,
+            quality, resolution, faceCount, pbr, extras,
             views: sides.map((s) => ({ view: assigned[s.source], url: s.url })),
           },
         }),
@@ -300,6 +304,21 @@ function Model3dNodeImpl({ id, data, selected }: NodeProps) {
     setIsRenaming(false)
     if (labelDraft.trim()) patch({ label: labelDraft.trim() })
   }
+
+  const set = (fields: Extras3d) => setExtras((x) => cleanExtras3d({ ...x, ...fields }))
+  const changed = Object.keys(extras).length
+  const chip = (text: string, on: boolean, title: string, onClick: () => void) => (
+    <button
+      onClick={onClick}
+      disabled={isGenerating}
+      title={title}
+      className={`nodrag px-2 h-6 rounded-md text-[10px] font-mono transition-colors disabled:opacity-50 ${
+        on ? 'bg-accent/20 text-accent' : 'bg-white/5 hover:bg-white/10 text-muted-foreground'
+      }`}
+    >
+      {text}
+    </button>
+  )
 
   const label = (data.label as string) || '3D Generator'
   const tooltip = `Make a 3D model\nEstimated cost: ~${formatUSD(estimate.total)}` +
@@ -360,7 +379,7 @@ function Model3dNodeImpl({ id, data, selected }: NodeProps) {
         <div className="bg-[#0a0c0f] relative overflow-hidden h-[240px]" onDoubleClick={() => { if (outputUrl) setViewerOpen(true) }}>
           {outputUrl ? (
             <>
-              <Model3dStill url={outputUrl} iconSize={56} fit="contain" />
+              <ModelInNode url={outputUrl} />
               <button
                 onClick={(e) => { e.stopPropagation(); setViewerOpen(true) }}
                 className="nodrag absolute bottom-2 right-2 flex items-center gap-1.5 px-2.5 h-7 rounded-full bg-black/60 hover:bg-accent text-white/90 hover:text-accent-foreground text-[10px] font-mono transition-colors"
@@ -426,6 +445,40 @@ function Model3dNodeImpl({ id, data, selected }: NodeProps) {
           </div>
         )}
 
+        {moreOpen && (
+          <div className="px-3 pb-2 flex items-center gap-1.5 flex-wrap">
+            {chip('Exact polygons', !!extras.exactPolygons, 'Hit the polygon count exactly, instead of letting the shape’s detail decide', () => set({ exactPolygons: !extras.exactPolygons }))}
+            {quality !== 'geometry' && (
+              <>
+                {chip('Fewer seams', !!extras.seamless, 'Hides texture seams better, with a little less detail', () => set({ seamless: !extras.seamless }))}
+                {fromPicture && chip('Keep picture’s light', !!extras.bakeLighting, 'Leaves the picture’s own light and shadow in the texture. Off gives a clean texture you can light yourself', () => set({ bakeLighting: !extras.bakeLighting }))}
+                {sides.length > 0 && (
+                  <ControlSelect
+                    value={`Crease shadows: ${(CREASES.find((c) => c.value === (extras.creaseShadows ?? 0)) ?? CREASES[1]).label.toLowerCase()}`}
+                    options={CREASES.map((c) => ({ value: String(c.value), label: c.label }))}
+                    onChange={(v) => set({ creaseShadows: Number(v) || undefined })}
+                    disabled={isGenerating}
+                  />
+                )}
+                {!fromPicture && (
+                  <ControlSelect
+                    value={extras.style ? STYLES_3D[extras.style] : 'No style'}
+                    options={[{ value: '', label: 'No style' }, ...Object.entries(STYLES_3D).map(([value, label]) => ({ value, label }))]}
+                    onChange={(v) => set({ style: v || undefined })}
+                    disabled={isGenerating}
+                  />
+                )}
+                <ControlSelect
+                  value={`${(extras.textureFormat ?? 'jpeg').toUpperCase()} textures`}
+                  options={TEXTURE_FORMATS_3D.map((f) => ({ value: f, label: f.toUpperCase() }))}
+                  onChange={(v) => set({ textureFormat: v as Extras3d['textureFormat'] })}
+                  disabled={isGenerating}
+                />
+              </>
+            )}
+          </div>
+        )}
+
         <div className="flex items-end justify-between px-3 pb-3 gap-2">
           <div className="flex items-center gap-1.5 flex-wrap">
             <ControlSelect value={model.name} options={MODELS.map((m) => ({ value: m.id, label: m.name }))} onChange={setModelId} disabled={isGenerating} />
@@ -449,18 +502,10 @@ function Model3dNodeImpl({ id, data, selected }: NodeProps) {
                   onChange={setResolution}
                   disabled={isGenerating}
                 />
-                <button
-                  onClick={() => setPbr((v) => !v)}
-                  disabled={isGenerating}
-                  title="Adds roughness and metal maps, so the surface reacts to light like the real material"
-                  className={`px-2 h-6 rounded-md text-[10px] font-mono transition-colors disabled:opacity-50 ${
-                    pbr ? 'bg-accent/20 text-accent' : 'bg-white/5 hover:bg-white/10 text-muted-foreground'
-                  }`}
-                >
-                  PBR {pbr ? 'on' : 'off'}
-                </button>
+                {chip(`PBR ${pbr ? 'on' : 'off'}`, pbr, 'Adds roughness and metal maps, so the surface reacts to light like the real material', () => setPbr((v) => !v))}
               </>
             )}
+            {chip(moreOpen ? 'Less' : `More${changed ? ` (${changed})` : ''}`, false, 'Finer settings', () => setMoreOpen((v) => !v))}
           </div>
 
           {isGenerating ? (

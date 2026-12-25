@@ -8,6 +8,7 @@ import {
 } from '@/lib/r2-upload'
 import { getModel3dStill, getOrCreateThumbnail } from '@/lib/thumbnails'
 import { isModel3dUrl } from '@/lib/model3d'
+import { getOrCreateModelPreview } from '@/lib/model3d-preview'
 import { SESSION_COOKIE_NAME, isSessionValid } from '@/lib/sessions'
 
 // Filename for Content-Disposition. The client-supplied name is untrusted and
@@ -101,6 +102,18 @@ export async function GET(
           },
         })
       }
+      // The light copy a board turns live, made on first request.
+      if (searchParams.has('preview') && isModel3dUrl(key)) {
+        const light = await getOrCreateModelPreview(key)
+        if (!light) return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'no-store' } })
+        return new NextResponse(new Uint8Array(light), {
+          headers: {
+            'Content-Type': 'model/gltf-binary',
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'private, max-age=31536000, immutable',
+          },
+        })
+      }
       if (searchParams.has('w') && isThumbnailable(key)) {
         const thumb = await getOrCreateThumbnail(key)
         if (thumb) {
@@ -134,7 +147,8 @@ export async function GET(
               'Content-Type': 'model/gltf-binary',
               ...(obj.ContentLength ? { 'Content-Length': String(obj.ContentLength) } : {}),
               'X-Content-Type-Options': 'nosniff',
-              'Cache-Control': 'private, no-store',
+              // Opening the same model twice shouldn't fetch it twice.
+              'Cache-Control': 'private, max-age=31536000, immutable',
             },
           })
         }

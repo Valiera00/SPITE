@@ -310,7 +310,7 @@ export default function AssetsPage() {
           <div className="p-4">
             <div className="relative aspect-video rounded-lg overflow-hidden bg-zinc-900">
               {selectedAsset.type === '3d' ? (
-                <ModelViewer url={selectedAsset.r2_url} />
+                <ModelViewer url={selectedAsset.r2_url} compact />
               ) : selectedAsset.type === 'image' ? (
                 <Image
                   src={selectedAsset.r2_url}

@@ -117,6 +117,7 @@ async function buildReferencedSet() {
   for (const k of [...refs]) {
     refs.add(`thumbs/384/${k}.webp`)
     refs.add(`thumbs/3d-input/${k}.png`)
+    refs.add(`thumbs/3d-preview/${k}`)
   }
 
   return refs

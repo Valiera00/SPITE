@@ -47,7 +47,10 @@ export function Lightbox({ open, url, type, onClose, muted = false }: LightboxPr
     >
       <button
         onClick={(e) => { e.stopPropagation(); onClose() }}
-        className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-colors z-10"
+        className={`absolute w-8 h-8 rounded-full flex items-center justify-center transition-colors z-10 ${
+          // The 3D viewer can have a light backdrop.
+          type === '3d' ? 'top-[calc(2.5vh+12px)] right-[calc(2.5vw+12px)] bg-black/70 hover:bg-black text-white' : 'top-4 right-4 bg-white/10 hover:bg-white/20 text-white/70 hover:text-white'
+        }`}
         aria-label="Close"
       >
         <X size={14} weight="bold" />
@@ -62,7 +65,7 @@ export function Lightbox({ open, url, type, onClose, muted = false }: LightboxPr
         onClick={(e) => e.stopPropagation()}
       >
         {type === '3d' ? (
-          <ModelViewer url={url} className="cursor-grab active:cursor-grabbing" />
+          <ModelViewer url={url} />
         ) : type === 'video' ? (
           <video
             src={url}

@@ -1,5 +1,6 @@
 import type { Edge, Node } from '@xyflow/react'
 import { labelFromPrompt } from './auto-name'
+import type { Extras3d } from './model3d'
 
 // Where Claude's results go on a board, and the wires that show what each was
 // made from. Pure: given the board as it is and the results to add, it returns
@@ -31,6 +32,7 @@ export interface PlacementItem {
   /** 3D models. */
   faceCount?: number
   pbr?: boolean
+  extras?: Extras3d
   imported?: boolean
   wires?: Wire[]
 }
@@ -140,7 +142,7 @@ export function planPlacement(input: {
         data: {
           ...base, label: fromPicture ? it.prompt || label : label, thumbnail: undefined, prompt: fromPicture ? '' : it.prompt,
           modelId: it.modelId || undefined, resolution: it.resolution, quality: it.quality,
-          faceCount: it.faceCount, pbr: it.pbr ?? false, outputUrl: it.url,
+          faceCount: it.faceCount, pbr: it.pbr ?? false, extras: it.extras ?? {}, outputUrl: it.url,
         },
       }
     } else {

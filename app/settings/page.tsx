@@ -8,6 +8,7 @@ import {
   setConnectorAnimation,
   type ConnectorAnimation,
 } from '@/lib/connector-animation'
+import { setLive3d, useLive3d, type Live3d } from '@/lib/live-3d'
 import { OnboardingTour } from '@/components/onboarding/use-onboarding-tour'
 import { VersionBadge } from '@/components/version-badge'
 import { startTour } from '@/lib/onboarding'
@@ -42,6 +43,7 @@ export default function SettingsPage() {
   const [recoveryResult, setRecoveryResult] = useState<string | null>(null)
 
   // Canvas connector-animation preference (persisted in localStorage).
+  const live3d = useLive3d()
   const [connectorAnim, setConnectorAnimState] = useState<ConnectorAnimation>('auto')
 
   // R2 storage usage for the storage bar.
@@ -595,7 +597,7 @@ export default function SettingsPage() {
           </div>
         </section>
 
-        {/* Performance — canvas connector animation */}
+        {/* Performance — connector animation and live 3D */}
         <section className="space-y-4">
           <h2 className="text-sm font-mono uppercase tracking-wider text-muted-foreground">Performance</h2>
           <div className="glass rounded-xl p-6 space-y-4">
@@ -622,6 +624,31 @@ export default function SettingsPage() {
                   onClick={() => changeConnectorAnim(opt.value)}
                   className={`px-3 py-1.5 text-xs font-mono rounded-lg border transition-colors ${
                     connectorAnim === opt.value
+                      ? 'bg-foreground text-background border-foreground'
+                      : 'glass-hover text-muted-foreground border-border/50 hover:text-foreground'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <div className="pt-4 border-t border-border/50">
+              <p className="text-sm text-foreground">3D models on the board</p>
+              <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                <span className="text-foreground/80">Live</span> shows a light copy of each model that you
+                can turn right in its node. <span className="text-foreground/80">Picture</span>{' '}
+                shows a still instead, which is easier on your computer when a board holds many models. Either way,
+                “View in 3D” opens the full model.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {([{ value: 'live', label: 'Live' }, { value: 'picture', label: 'Picture' }] as { value: Live3d; label: string }[]).map(opt => (
+                <button
+                  key={opt.value}
+                  onClick={() => setLive3d(opt.value)}
+                  aria-pressed={live3d === opt.value}
+                  className={`px-3 py-1.5 text-xs font-mono rounded-lg border transition-colors ${
+                    live3d === opt.value
                       ? 'bg-foreground text-background border-foreground'
                       : 'glass-hover text-muted-foreground border-border/50 hover:text-foreground'
                   }`}

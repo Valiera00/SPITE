@@ -56,6 +56,11 @@ export function input3dKeyFor(key: string): string {
   return `thumbs/3d-input/${key}.png`
 }
 
+/** Where the light copy of a 3D model is stored (lib/model3d-preview.ts). */
+export function preview3dKeyFor(key: string): string {
+  return `thumbs/3d-preview/${key}`
+}
+
 export function thumbKeyFor(key: string): string {
   return `thumbs/${THUMB_WIDTH}/${key}.webp`
 }
@@ -87,8 +92,8 @@ export function isRasterImage(b: Uint8Array): boolean {
  * safe to call unconditionally; it never throws.
  */
 export async function deleteThumbFor(key: string): Promise<void> {
-  // A 3D model's still lives where a thumbnail would.
-  const derived = isThumbnailable(key) ? [thumbKeyFor(key), input3dKeyFor(key)] : isModel3dUrl(key) ? [thumbKeyFor(key)] : []
+  // A 3D model's still lives where a thumbnail would, its light copy beside it.
+  const derived = isThumbnailable(key) ? [thumbKeyFor(key), input3dKeyFor(key)] : isModel3dUrl(key) ? [thumbKeyFor(key), preview3dKeyFor(key)] : []
   for (const Key of derived) {
     try {
       await getR2Client().send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET_NAME!, Key }))

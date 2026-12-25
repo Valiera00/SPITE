@@ -19,7 +19,7 @@ import { POST as createProjectRoute } from '@/app/api/projects/route'
 import { getDb } from '../db'
 import { get3dModels, getImageModels, getVideoModels, getModelById, type ModelConfig } from '../fal-models'
 import { estimateGenerationCost, type Source3d } from '../fal-cost'
-import { isModel3dUrl } from '../model3d'
+import { cleanExtras3d, isModel3dUrl, STYLES_3D, TEXTURE_FORMATS_3D } from '../model3d'
 import { compileMentionsForModel, type FolderType } from '../mention-prompt'
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
@@ -914,6 +914,12 @@ const TOOLS: ToolDef[] = [
         texture: { type: 'string', description: 'Texture size, one of the model’s texture_sizes. Default 4k. Textured only.' },
         polygons: { type: 'integer', minimum: 1000, maximum: 2000000, description: 'How many polygons to aim for. Default 500000. Fewer for background props, more only for close-ups: files get heavy.' },
         pbr: { type: 'boolean', description: 'Also make roughness and metal maps, for realistic relighting. Default false. Textured only.' },
+        exact_polygons: { type: 'boolean', description: 'Hit the polygon count exactly, instead of letting the shape’s detail decide. Default false.' },
+        seamless: { type: 'boolean', description: 'Hide texture seams better at some cost in detail. Default false. Textured only.' },
+        keep_lighting: { type: 'boolean', description: 'Keep the picture’s own light and shadow in the texture. Default false: a clean texture to light yourself. Textured, with front_image only.' },
+        crease_shadows: { type: 'number', minimum: 0, maximum: 1, description: 'Darken creases in the texture. Default 0. Textured, with other_sides only.' },
+        style: { type: 'string', enum: Object.keys(STYLES_3D), description: 'Surface style. Textured, from a prompt only.' },
+        texture_format: { type: 'string', enum: [...TEXTURE_FORMATS_3D], description: 'Default jpeg. png keeps every detail and makes a much larger file. Textured only.' },
         count: { type: 'integer', minimum: 1, maximum: 5, description: 'How many separate tries. Default 1.' },
       },
       required: ['project_id'],
@@ -1804,6 +1810,26 @@ async function generate3d(args: Args): Promise<Content[]> {
   const resolution = texture || model.defaultResolution
   const faceCount = int(args, 'polygons', 1000, 2_000_000, model.defaultFaceCount)
   const pbr = args.pbr === true
+  for (const key of ['exact_polygons', 'seamless', 'keep_lighting']) {
+    if (has(args[key]) && typeof args[key] !== 'boolean') throw new ToolError(`"${key}" must be true or false.`)
+  }
+  const creases = args.crease_shadows
+  if (has(creases) && (typeof creases !== 'number' || !(creases >= 0 && creases <= 1))) throw new ToolError('"crease_shadows" must be a number from 0 to 1.')
+  const style = str(args, 'style', false)
+  if (style && !Object.hasOwn(STYLES_3D, style)) throw new ToolError(`"style" must be one of ${Object.keys(STYLES_3D).join(', ')}.`)
+  const format = str(args, 'texture_format', false)
+  if (format && !TEXTURE_FORMATS_3D.some((f) => f === format)) throw new ToolError(`"texture_format" must be one of ${TEXTURE_FORMATS_3D.join(', ')}.`)
+  // Said now rather than dropped: the model ignores a setting that doesn't fit.
+  if (quality === 'geometry' && (args.seamless === true || args.keep_lighting === true || creases || style || format)) {
+    throw new ToolError('"seamless", "keep_lighting", "crease_shadows", "style" and "texture_format" only apply to textured output.')
+  }
+  if (style && has(args.front_image)) throw new ToolError('"style" only works from a prompt.')
+  if (args.keep_lighting === true && !has(args.front_image)) throw new ToolError('"keep_lighting" needs a "front_image".')
+  if (creases && !sides.length) throw new ToolError('"crease_shadows" needs "other_sides".')
+  const extras = cleanExtras3d({
+    exactPolygons: args.exact_polygons, seamless: args.seamless, bakeLighting: args.keep_lighting,
+    creaseShadows: creases, style, textureFormat: format,
+  })
 
   const brief = await briefFor(project.id, model)
   const price = await priceOf(model, { quality, resolution, source: sides.length ? 'views' : has(args.front_image) ? 'image' : 'text' })
@@ -1826,6 +1852,7 @@ async function generate3d(args: Args): Promise<Content[]> {
     notes: [],
     settings: {
       quality, resolution, faceCount, pbr,
+      ...(Object.keys(extras).length ? { extras } : {}),
       ...(front ? { from: front.from } : {}),
       ...(views.length ? { sides: Object.fromEntries(views.map((v) => [v.view, v.input.from])) } : {}),
       ...(wires.length ? { wires } : {}),
@@ -1835,7 +1862,7 @@ async function generate3d(args: Args): Promise<Content[]> {
       prompt,
       noFallback: true,
       referenceImageUrl: front?.url,
-      settings: { quality, resolution, faceCount, pbr, views: views.map((v) => ({ view: v.view, url: v.input.url })) },
+      settings: { quality, resolution, faceCount, pbr, extras, views: views.map((v) => ({ view: v.view, url: v.input.url })) },
     },
     usual: { resolution, quality },
   })

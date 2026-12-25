@@ -3,6 +3,7 @@ import { getSetting } from '@/lib/provider-secrets'
 import { getModelById, buildModelInput } from '@/lib/fal-models'
 import { toFalFetchableUrl } from '@/lib/r2-upload'
 import { estimateGenerationCost, type Source3d } from '@/lib/fal-cost'
+import { cleanExtras3d } from '@/lib/model3d'
 import { Input3dError, prepare3dImage } from '@/lib/model3d-input'
 import { reserveSpend, rollbackSpend, tagSpendRequestId, getPerRequestLimitUsd } from '@/lib/spend-gate'
 import { getOrCreateVoiceId } from '@/lib/fal-voices'
@@ -311,6 +312,7 @@ export async function POST(request: NextRequest) {
     views: viewsSigned,
     faceCount: Number(settings?.faceCount) || undefined,
     pbr: settings?.pbr === true,
+    extras: cleanExtras3d(settings?.extras),
   })
 
   // Batch image count — image models only (video models produce one clip).

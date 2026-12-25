@@ -1,3 +1,5 @@
+import { cleanExtras3d, type Extras3d } from './model3d'
+
 // Comprehensive model registry with accurate parameters per model
 // Based on official fal.ai documentation
 
@@ -926,7 +928,7 @@ export const FAL_MODELS: ModelConfig[] = [
     resolutions: ['2k', '4k', '8k'],   // Texture size.
     qualities: ['textured', 'geometry'],
     views: ['back', 'left', 'right', 'left_front', 'right_front', 'top', 'bottom'],
-    faceCounts: [50_000, 200_000, 500_000, 1_000_000, 2_000_000],
+    faceCounts: [10_000, 50_000, 200_000, 500_000, 1_000_000, 2_000_000],
     defaultFaceCount: 500_000,
     defaultAspectRatio: '',
     defaultResolution: '4k',
@@ -960,14 +962,16 @@ export function get3dModels(): ModelConfig[] {
 function build3dInput(
   model: ModelConfig,
   prompt: string,
-  o: { imageUrl?: string; views?: { view: string; url: string }[]; quality?: string; resolution?: string; faceCount?: number; pbr?: boolean },
+  o: { imageUrl?: string; views?: { view: string; url: string }[]; quality?: string; resolution?: string; faceCount?: number; pbr?: boolean; extras?: Extras3d },
 ): Record<string, any> {
   const geometryOnly = (o.quality || model.defaultQuality) === 'geometry'
   const texture = o.resolution && model.resolutions?.includes(o.resolution) ? o.resolution : model.defaultResolution
   const faces = Number(o.faceCount)
+  const x = cleanExtras3d(o.extras)
   const input: Record<string, any> = {
     generate_type: geometryOnly ? 'Geometry' : 'Normal',
     face_count: Number.isInteger(faces) && faces >= 1000 && faces <= 2_000_000 ? faces : model.defaultFaceCount,
+    face_strict_mode: x.exactPolygons === true,
   }
   if (o.imageUrl) {
     // The image endpoint has no prompt field.
@@ -979,8 +983,13 @@ function build3dInput(
   // Texture settings mean nothing on an untextured model.
   if (!geometryOnly) {
     input.texture_resolution = texture
-    input.texture_format = 'jpeg'
+    input.texture_format = x.textureFormat ?? 'jpeg'
     input.enable_pbr = o.pbr === true
+    input.seamless_texture = x.seamless === true
+    if (o.imageUrl) {
+      input.bake_lighting = x.bakeLighting === true
+      if (o.views?.length && x.creaseShadows) input.ao_strength = x.creaseShadows
+    } else if (x.style) input.style = x.style
   }
   return input
 }
@@ -1021,6 +1030,7 @@ export function buildModelInput(
     views?: { view: string; url: string }[]
     faceCount?: number
     pbr?: boolean
+    extras?: Extras3d
   } = {}
 ): Record<string, any> {
   if (model.category === '3d') return build3dInput(model, prompt, options)

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { SpeakerHigh } from '@phosphor-icons/react'
 import { thumbUrl } from '@/lib/asset-url'
 import { Model3dStill, ModelViewer } from './model-viewer'
+import { Lightbox } from './lightbox'
 
 // Renders the visual body of an asset (image / video / audio) — used
 // by the asset panel grid, the expanded asset preview, the lightbox,
@@ -39,6 +40,17 @@ interface AssetThumbProps {
   audioIconSize?: number
 }
 
+/** A model in a details pane, with a way to see it large. */
+function Model3dPreview({ url }: { url: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <ModelViewer url={url} compact onExpand={() => setOpen(true)} />
+      <Lightbox open={open} url={url} type="3d" onClose={() => setOpen(false)} />
+    </>
+  )
+}
+
 export function AssetThumb({
   url,
   type,
@@ -62,7 +74,7 @@ export function AssetThumb({
   }
 
   if (type === '3d') {
-    return variant === 'preview' ? <ModelViewer url={url} /> : <Model3dStill url={url} iconSize={audioIconSize} />
+    return variant === 'preview' ? <Model3dPreview url={url} /> : <Model3dStill url={url} iconSize={audioIconSize} />
   }
 
   if (type === 'audio') {

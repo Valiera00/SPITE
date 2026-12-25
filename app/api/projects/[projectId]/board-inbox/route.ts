@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getMcpStatus } from '@/lib/mcp/access'
+import { cleanExtras3d } from '@/lib/model3d'
 import { boardInbox, claimForBoard, latestDraftNumber, markPlaced } from '@/lib/mcp/store'
 
 // Drafts Claude was told to keep, waiting to go on this project's board.
@@ -38,6 +39,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       enableAudio: typeof d.settings.enableAudio === 'boolean' ? d.settings.enableAudio : undefined,
       faceCount: typeof d.settings.faceCount === 'number' ? d.settings.faceCount : undefined,
       pbr: typeof d.settings.pbr === 'boolean' ? d.settings.pbr : undefined,
+      extras: d.type === '3d' ? cleanExtras3d(d.settings.extras) : undefined,
       // A file Claude brought in becomes a reference node; a result is wired
       // to whatever it was made from.
       imported: d.imported,
