@@ -1517,9 +1517,14 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
     }
     notes.push(`${model.name} takes one reference picture: the first image of the first folder was sent.`)
   }
-  if (hasRefs) {
-    const sent = refGroups.reduce((total, g) => total + g.urls.length, 0)
-    notes.push(`${sent} reference picture${sent === 1 ? ' was' : 's were'} sent with the job.`)
+  // Without an input_image the first reference travels in its place.
+  const leading = kind === 'image' && primary && !first ? 1 : 0
+  if (hasRefs || leading) {
+    const sent = leading + refGroups.reduce((total, g) => total + g.urls.length, 0)
+    notes.push(
+      `${sent} reference picture${sent === 1 ? ' was' : 's were'} sent with the job.` +
+      (leading ? ' The model gets them as one list and may treat the first as the picture to edit: say in the prompt what each is for, and that a new picture is wanted.' : ''),
+    )
   }
   // Models that cite references only use the ones the prompt names. Folder
   // tags became citations above; a wired reference the prompt doesn't name is
