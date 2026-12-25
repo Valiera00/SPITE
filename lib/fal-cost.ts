@@ -10,7 +10,10 @@ import type { PricingProvider } from './direct-provider'
 // is 'sec' — the helper multiplies by the chosen duration.
 // For everything else the unit is 'image' or 'video' and the per-unit
 // price already covers a typical generation at default settings.
-type Unit = 'image' | 'video' | 'sec'
+type Unit = 'image' | 'video' | 'sec' | '3d'
+
+/** What a 3D model is made from; it moves the price. */
+export type Source3d = 'text' | 'image' | 'views'
 
 // `byTier` prices a model whose cost moves with the selector shown in the UI.
 // That selector is `ModelConfig.resolutions`, which is a RESOLUTION for most
@@ -32,6 +35,9 @@ interface CostEntry {
   // Per-quality tier tables, for models with a quality picker. Keyed by
   // quality, then by tier like byTier. An unknown quality uses byTier.
   byQuality?: Record<string, Record<string, number>>
+  // 3D: by what it is made from, then quality, then tier. When the source
+  // isn't known the flat `price` applies.
+  bySource?: Record<Source3d, Record<string, Record<string, number>>>
 }
 
 const COST_TABLE: Record<string, CostEntry> = {
@@ -217,6 +223,16 @@ const COST_TABLE: Record<string, CostEntry> = {
   'topaz-image-upscale':   { unit: 'image', price: 0.08 },
   'clarity-image-upscale': { unit: 'image', price: 0.05 },
   'esrgan-image-upscale':  { unit: 'image', price: 0.02 },
+  // Hunyuan 3D 3.6, per model, from fal's page: from a picture $1.30 textured,
+  // with extra views $1.70, from text $1.40; 8k textures add $0.10. Geometry
+  // only is $0.50, or $0.60 from text. fal lists no charge for PBR maps or for
+  // the polygon count.
+  'hunyuan-3d-3.6':        { unit: '3d', price: 1.80,
+                             bySource: {
+                               text:  { textured: { '2k': 1.40, '4k': 1.40, '8k': 1.50 }, geometry: { '2k': 0.60, '4k': 0.60, '8k': 0.60 } },
+                               image: { textured: { '2k': 1.30, '4k': 1.30, '8k': 1.40 }, geometry: { '2k': 0.50, '4k': 0.50, '8k': 0.50 } },
+                               views: { textured: { '2k': 1.70, '4k': 1.70, '8k': 1.80 }, geometry: { '2k': 0.50, '4k': 0.50, '8k': 0.50 } },
+                             } },
 }
 
 export type Provider = PricingProvider
@@ -278,7 +294,13 @@ function basePrice(
   resolution?: string,
   audio?: boolean,
   quality?: string,
+  source?: Source3d,
 ): { price: number; tier?: string } {
+  if (entry.bySource) {
+    const table = source && entry.bySource[source]?.[quality || model.defaultQuality || '']
+    const found = table?.[resolution || model.defaultResolution || '']
+    return { price: found ?? entry.price }
+  }
   // The sound-on table applies only when the model can generate sound at all
   // AND the toggle isn't explicitly off. An unknown toggle counts as on.
   const soundOn = !!model.supportsAudio && audio !== false
@@ -322,6 +344,8 @@ export function estimateGenerationCost(
     provider?: Provider
     /** Quality level, for models with a quality picker. */
     quality?: string
+    /** 3D models: what it is made from. Omit when unknown — the dearest is then assumed. */
+    source?: Source3d
   },
 ): CostEstimate {
   if (!model) {
@@ -331,9 +355,9 @@ export function estimateGenerationCost(
   const provider: Provider = direct ? options.provider! : 'fal'
   const entry = direct || COST_TABLE[model.id]
   if (!entry) {
-    return { perUnit: 0, total: 0, unit: model.category === 'video' ? 'video' : 'image', isKnown: false }
+    return { perUnit: 0, total: 0, unit: model.category, isKnown: false }
   }
-  const { price, tier } = basePrice(entry, model, options.resolution, options.audio, options.quality)
+  const { price, tier } = basePrice(entry, model, options.resolution, options.audio, options.quality, options.source)
   let perUnit = price
   if (entry.unit === 'sec') {
     const dur =

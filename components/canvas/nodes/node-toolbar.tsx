@@ -15,6 +15,7 @@ import {
   DotsThree,
   Image as ImageIcon,
   FilmStrip,
+  Cube,
   TextT,
   Upload,
   User,
@@ -45,7 +46,7 @@ interface NodeActionToolbarProps {
   onEdit?: () => void
   assetId?: string
   assetUrl?: string
-  assetType?: 'image' | 'video'
+  assetType?: 'image' | 'video' | '3d'
   nodeLabel?: string
 }
 
@@ -75,6 +76,7 @@ function sanitizeFilename(s: string): string {
 const QUICK_CONNECT_OPTIONS = [
   { id: 'imageGen', label: 'Image Generator', icon: ImageIcon },
   { id: 'videoGen', label: 'Video Generator', icon: FilmStrip },
+  { id: 'model3dGen', label: '3D Generator', icon: Cube },
   { id: 'prompt', label: 'Create text', icon: TextT },
   { id: 'reference', label: 'Reference Asset', icon: Upload },
 ]
@@ -219,7 +221,11 @@ export function NodeActionToolbar({
         id: newNodeId,
         type: nodeType,
         position: { x: sourceNode.position.x + 500, y: sourceNode.position.y },
-        data: { label: `${nodeType} #${nodes.length + 1}` },
+        data: {
+          label: nodeType === 'model3dGen'
+            ? `3D Generator #${nodes.filter(n => n.type === nodeType).length + 1}`
+            : `${nodeType} #${nodes.length + 1}`,
+        },
       }
       addNodes(newNode)
       
@@ -281,8 +287,8 @@ export function NodeActionToolbar({
 
         <div className="w-px h-3.5 bg-white/10 mx-0.5" />
 
-        {/* Quick connect with dropdown */}
-        <div className="relative">
+        {/* Quick connect with dropdown. A 3D model feeds no other node. */}
+        {assetType !== '3d' && <div className="relative">
           <div className="flex items-center">
             <ToolBtn icon={Wrench} label="Quick connect" />
             <button
@@ -294,7 +300,8 @@ export function NodeActionToolbar({
           </div>
           {connectMenuOpen && (
             <DropdownMenu onClose={() => setConnectMenuOpen(false)}>
-              {QUICK_CONNECT_OPTIONS.map(opt => (
+              {/* 3D is made from pictures, not clips. */}
+              {QUICK_CONNECT_OPTIONS.filter(opt => !(opt.id === 'model3dGen' && assetType === 'video')).map(opt => (
                 <MenuItem 
                   key={opt.id} 
                   label={opt.label} 
@@ -304,9 +311,9 @@ export function NodeActionToolbar({
               ))}
             </DropdownMenu>
           )}
-        </div>
+        </div>}
 
-        <div className="w-px h-3.5 bg-white/10 mx-0.5" />
+        {assetType !== '3d' && <div className="w-px h-3.5 bg-white/10 mx-0.5" />}
 
         {/* Delete */}
         <ToolBtn icon={Trash} label="Delete" onClick={handleDelete} danger />
@@ -446,7 +453,7 @@ export function NodeActionToolbar({
               )}
               {assetUrl && onViewFullscreen && (
                 <MenuItem
-                  label="View fullscreen"
+                  label={assetType === '3d' ? 'View in 3D' : 'View fullscreen'}
                   icon={ArrowsOutSimple}
                   onClick={() => { onViewFullscreen(); setMoreMenuOpen(false) }}
                 />
@@ -463,7 +470,7 @@ export function NodeActionToolbar({
                   label="Download"
                   icon={DownloadSimple}
                   onClick={() => {
-                    const ext = assetType === 'video' ? 'mp4' : 'png'
+                    const ext = assetType === 'video' ? 'mp4' : assetType === '3d' ? 'glb' : 'png'
                     const name = `${sanitizeFilename(nodeLabel || 'asset')}.${ext}`
                     downloadAsset(assetUrl, name)
                     setMoreMenuOpen(false)

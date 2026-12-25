@@ -8,10 +8,11 @@ import {
   Image as ImageIcon, Video, Clock, SlidersHorizontal, Heart
 } from 'lucide-react'
 import Image from 'next/image'
+import { Model3dStill, ModelViewer } from '@/components/canvas/model-viewer'
 
 interface Asset {
   id: string
-  type: 'image' | 'video'
+  type: 'image' | 'video' | '3d'
   model: string
   prompt: string
   r2_url: string
@@ -228,7 +229,9 @@ export default function AssetsPage() {
                           : 'border-transparent hover:border-zinc-700'
                       }`}
                     >
-                      {asset.type === 'image' ? (
+                      {asset.type === '3d' ? (
+                        <Model3dStill url={asset.r2_url} />
+                      ) : asset.type === 'image' ? (
                         <Image
                           src={asset.r2_url}
                           alt={asset.prompt}
@@ -306,7 +309,9 @@ export default function AssetsPage() {
           {/* Preview */}
           <div className="p-4">
             <div className="relative aspect-video rounded-lg overflow-hidden bg-zinc-900">
-              {selectedAsset.type === 'image' ? (
+              {selectedAsset.type === '3d' ? (
+                <ModelViewer url={selectedAsset.r2_url} />
+              ) : selectedAsset.type === 'image' ? (
                 <Image
                   src={selectedAsset.r2_url}
                   alt={selectedAsset.prompt}

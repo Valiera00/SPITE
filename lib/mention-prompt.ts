@@ -1,4 +1,5 @@
 import type { ModelConfig } from './fal-models'
+import { isModel3dUrl } from './model3d'
 
 export type FolderType = 'character' | 'prop' | 'location' | 'general'
 
@@ -68,7 +69,8 @@ const ROLE_BY_TYPE: Record<FolderType, string> = {
 }
 
 export function pickRefStrategy(model: ModelConfig | null | undefined): RefStrategy {
-  if (!model) return 'none'
+  // 3D models work from the wired picture or the words alone.
+  if (!model || model.category === '3d') return 'none'
   if (model.referenceCite) {
     return model.referenceParam === 'elements' ? 'citation-elements' : 'citation-flat'
   }
@@ -100,7 +102,7 @@ function collectGroups(
     const useAll = !selectedIds || selectedIds.length === 0
     const idSet = new Set(selectedIds || [])
     const urls = folder.assets
-      .filter((a) => (useAll || idSet.has(a.id)) && !!a.r2_url)
+      .filter((a) => (useAll || idSet.has(a.id)) && !!a.r2_url && !isModel3dUrl(a.r2_url))
       .map((a) => a.r2_url)
     if (urls.length === 0) return
     seen.add(folder.id)

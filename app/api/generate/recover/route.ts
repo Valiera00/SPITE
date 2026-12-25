@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSetting } from '@/lib/provider-secrets'
 import { getDb } from '@/lib/db'
-import { recordAsset, rehostToR2 } from '@/lib/r2-upload'
+import { recordAsset, rehostModel3dToR2, rehostToR2 } from '@/lib/r2-upload'
 import { isValidFalModel, isValidFalRequestId } from '@/lib/fal-validate'
 import { providerForEndpoint } from '@/lib/model-routing'
 import { ProviderError, type DirectProvider } from '@/lib/direct-provider'
@@ -33,7 +33,7 @@ interface RecoveryItem {
   modelEndpoint: string
   projectId: string
   // Used for sensible defaults when the node type is unknown (manual mode).
-  hintedType?: 'image' | 'video'
+  hintedType?: 'image' | 'video' | '3d'
   // For bulk mode: link the result back to the node it came from.
   nodeId?: string
   prompt?: string
@@ -155,7 +155,9 @@ async function recoverOne(item: RecoveryItem, falKey: string): Promise<RecoveryR
     }
   }
   const result = await resultRes.json()
-  const { url, isVideo: detectedVideo } = extractOutputUrl(result)
+  // A 3D result says so itself (model_glb), whatever the caller guessed.
+  const glb = typeof result?.model_glb?.url === 'string' ? (result.model_glb.url as string) : null
+  const { url, isVideo: detectedVideo } = glb ? { url: glb, isVideo: false } : extractOutputUrl(result)
   if (!url) {
     return {
       requestId: item.requestId,
@@ -165,13 +167,14 @@ async function recoverOne(item: RecoveryItem, falKey: string): Promise<RecoveryR
     }
   }
 
-  const isVideo = item.hintedType ? item.hintedType === 'video' : detectedVideo
+  const isVideo = item.hintedType && item.hintedType !== '3d' ? item.hintedType === 'video' : detectedVideo
+  const type = glb ? '3d' : isVideo ? 'video' : 'image'
 
   // Re-host the fal-hosted URL into our R2 so it survives fal's 24h
   // retention. Falls back to the original URL if re-hosting fails.
   let storedUrl = url
   try {
-    storedUrl = await rehostToR2(url)
+    storedUrl = glb ? await rehostModel3dToR2(glb, result.thumbnail?.url) : await rehostToR2(url)
   } catch (err) {
     console.error('[recover] rehost failed, keeping fal URL:', err)
   }
@@ -181,7 +184,7 @@ async function recoverOne(item: RecoveryItem, falKey: string): Promise<RecoveryR
     // assets — lets the user spot the ones that came back from a
     // stuck/timed-out generation vs. fresh ones.
     await recordAsset(
-      isVideo ? 'video' : 'image',
+      type,
       item.modelEndpoint,
       item.prompt || 'Recovered generation',
       storedUrl,
@@ -204,7 +207,7 @@ async function recoverOne(item: RecoveryItem, falKey: string): Promise<RecoveryR
     nodeId: item.nodeId,
     status: 'recovered',
     assetUrl: storedUrl,
-    message: `Saved as ${isVideo ? 'video' : 'image'} in your assets library.`,
+    message: `Saved as ${type === '3d' ? '3D model' : type} in your assets library.`,
   }
 }
 
@@ -267,7 +270,7 @@ export async function POST(request: NextRequest) {
         modelEndpoint: modelEndpointRaw,
         projectId: String(body.projectId),
         prompt: body.prompt ? String(body.prompt) : undefined,
-        hintedType: body.type === 'video' || body.type === 'image' ? body.type : undefined,
+        hintedType: body.type === 'video' || body.type === 'image' || body.type === '3d' ? body.type : undefined,
       },
       falKey,
     )
@@ -310,7 +313,7 @@ export async function POST(request: NextRequest) {
     const modelEndpoint = String(data.pendingFalEndpoint)
     const projectId = String(row.projectid ?? row.projectId)
     const hintedType =
-      row.type === 'videoGen' ? 'video' : row.type === 'imageGen' ? 'image' : undefined
+      row.type === 'videoGen' ? 'video' : row.type === 'imageGen' ? 'image' : row.type === 'model3dGen' ? '3d' : undefined
     const result = await recoverOne(
       {
         requestId,

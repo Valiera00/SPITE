@@ -25,7 +25,7 @@ export interface MentionFolder {
   id: string
   name: string
   type: FolderType
-  assets: { id: string; r2_url: string; type: 'image' | 'video' | 'audio' }[]
+  assets: { id: string; r2_url: string; type: 'image' | 'video' | 'audio' | '3d' }[]
 }
 
 // One inserted mention: a folder + the subset of its assets the user chose.

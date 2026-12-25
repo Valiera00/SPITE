@@ -84,6 +84,7 @@ export async function GET() {
         ) AS thumb
         FROM canvas_nodes
         WHERE projectId = p.id::text
+          AND type <> 'model3dGen'
           AND (data->>'shotId' = 'shot-1' OR data->>'selectedShotId' = 'shot-1')
           AND COALESCE(
             data->>'videoThumbnail',

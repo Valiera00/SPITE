@@ -6,7 +6,8 @@ import {
   verifyImageToken,
   isThumbnailable,
 } from '@/lib/r2-upload'
-import { getOrCreateThumbnail } from '@/lib/thumbnails'
+import { getModel3dStill, getOrCreateThumbnail } from '@/lib/thumbnails'
+import { isModel3dUrl } from '@/lib/model3d'
 import { SESSION_COOKIE_NAME, isSessionValid } from '@/lib/sessions'
 
 // Filename for Content-Disposition. The client-supplied name is untrusted and
@@ -87,6 +88,19 @@ export async function GET(
       // every redirect mints a different presigned URL, so the browser never
       // gets a cache hit and re-downloads the original on every panel open.
       // Falls through to the normal redirect if the thumbnail can't be made.
+      // A 3D model's still, or nothing: falling through would hand an <img>
+      // the model file itself, which can be a hundred megabytes.
+      if (searchParams.has('w') && isModel3dUrl(key)) {
+        const still = await getModel3dStill(key)
+        if (!still) return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'no-store' } })
+        return new NextResponse(new Uint8Array(still), {
+          headers: {
+            'Content-Type': 'image/webp',
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'private, max-age=31536000, immutable',
+          },
+        })
+      }
       if (searchParams.has('w') && isThumbnailable(key)) {
         const thumb = await getOrCreateThumbnail(key)
         if (thumb) {
@@ -112,6 +126,18 @@ export async function GET(
         const obj = await getR2Client().send(
           new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME!, Key: key }),
         )
+        // A 3D model is streamed rather than held in memory: it is large, and
+        // a serverless host caps the size of a reply sent in one piece.
+        if (isModel3dUrl(key) && obj.Body) {
+          return new NextResponse(obj.Body.transformToWebStream(), {
+            headers: {
+              'Content-Type': 'model/gltf-binary',
+              ...(obj.ContentLength ? { 'Content-Length': String(obj.ContentLength) } : {}),
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'private, no-store',
+            },
+          })
+        }
         const bytes = await obj.Body?.transformToByteArray()
         if (!bytes) return NextResponse.json({ error: 'File not found' }, { status: 404 })
         return new NextResponse(new Uint8Array(bytes), {

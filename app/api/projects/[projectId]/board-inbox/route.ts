@@ -36,6 +36,8 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       quality: typeof d.settings.quality === 'string' ? d.settings.quality : undefined,
       duration: typeof d.settings.duration === 'string' ? d.settings.duration : undefined,
       enableAudio: typeof d.settings.enableAudio === 'boolean' ? d.settings.enableAudio : undefined,
+      faceCount: typeof d.settings.faceCount === 'number' ? d.settings.faceCount : undefined,
+      pbr: typeof d.settings.pbr === 'boolean' ? d.settings.pbr : undefined,
       // A file Claude brought in becomes a reference node; a result is wired
       // to whatever it was made from.
       imported: d.imported,

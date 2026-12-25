@@ -358,7 +358,7 @@ export function McpSection() {
             <p className="text-xs text-foreground">Claude can</p>
             <ul className="text-xs text-muted-foreground leading-relaxed list-disc pl-4">
               <li>See your projects, boards, folders and models</li>
-              <li>Generate images and video into a project</li>
+              <li>Generate images, video and 3D models into a project</li>
               <li>Bring in images and start projects</li>
               <li>Put its work on your board, wired up</li>
             </ul>

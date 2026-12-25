@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getSetting } from '@/lib/provider-secrets'
 import { getModelById, buildModelInput } from '@/lib/fal-models'
 import { toFalFetchableUrl } from '@/lib/r2-upload'
-import { estimateGenerationCost } from '@/lib/fal-cost'
+import { estimateGenerationCost, type Source3d } from '@/lib/fal-cost'
+import { Input3dError, prepare3dImage } from '@/lib/model3d-input'
 import { reserveSpend, rollbackSpend, tagSpendRequestId, getPerRequestLimitUsd } from '@/lib/spend-gate'
 import { getOrCreateVoiceId } from '@/lib/fal-voices'
 import { resolveRoute } from '@/lib/model-routing'
@@ -67,6 +68,30 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'prompt is required for this model' }, { status: 400 })
   }
 
+  // 3D: made from a front picture (optionally with other sides of the same
+  // thing) or from words. Settled before pricing, because it sets the price.
+  const is3d = model.category === '3d'
+  const views: { view: string; url: string }[] = []
+  if (is3d) {
+    for (const v of Array.isArray(settings?.views) ? (settings.views as unknown[]) : []) {
+      const { view, url } = (v || {}) as { view?: unknown; url?: unknown }
+      if (typeof view !== 'string' || typeof url !== 'string' || !url || !model.views?.includes(view)) {
+        return NextResponse.json({ error: 'One of the extra views isn\u2019t a side this model knows.' }, { status: 400 })
+      }
+      if (views.some((x) => x.view === view)) {
+        return NextResponse.json({ error: 'Two pictures are set to the same side. Give each its own.' }, { status: 400 })
+      }
+      views.push({ view, url })
+    }
+    if (views.length && !referenceImageUrl) {
+      return NextResponse.json({ error: 'Extra views need a front picture to go with.' }, { status: 400 })
+    }
+    if (!referenceImageUrl && !(typeof prompt === 'string' && prompt.trim())) {
+      return NextResponse.json({ error: 'A 3D model needs a picture or a description to work from.' }, { status: 400 })
+    }
+  }
+  const source3d: Source3d | undefined = !is3d ? undefined : views.length ? 'views' : referenceImageUrl ? 'image' : 'text'
+
   // Server-side spend gate. Defence against a captured cookie being
   // weaponised into a billing attack — the client-side $25 confirm is
   // UX, not a control. Recompute the cost from the modelId here (don't
@@ -102,6 +127,7 @@ export async function POST(request: NextRequest) {
     audio: typeof settings?.enableAudio === 'boolean' ? settings.enableAudio : undefined,
     autoDuration: settings?.duration === 'auto',
     quality: typeof settings?.quality === 'string' ? settings.quality : undefined,
+    source: source3d,
   }
   const costEstimate = estimateGenerationCost(model, {
     ...estimateOptions,
@@ -169,10 +195,26 @@ export async function POST(request: NextRequest) {
   // approach of routing through a custom signed proxy URL only worked
   // when SITE_URL or VERCEL_PROJECT_PRODUCTION_URL pointed at a
   // publicly-accessible deployment, and that was a brittle setup step.
-  const [referenceImageSigned, endImageSigned] = await Promise.all([
-    toFalFetchableUrl(referenceImageUrl),
-    toFalFetchableUrl(endImageUrl),
-  ])
+  let referenceImageSigned: string | null | undefined
+  let endImageSigned: string | null | undefined
+  const viewsSigned: { view: string; url: string }[] = []
+  if (is3d) {
+    // 3D has tight limits on its pictures; oversized ones go as a smaller copy.
+    try {
+      if (referenceImageUrl) referenceImageSigned = await prepare3dImage(referenceImageUrl)
+      for (const v of views) viewsSigned.push({ view: v.view, url: await prepare3dImage(v.url) })
+    } catch (err) {
+      await rollbackSpend(reservation.ledgerId)
+      if (err instanceof Input3dError) return NextResponse.json({ error: err.message }, { status: 400 })
+      console.error('[generate/submit] 3D input could not be prepared:', err)
+      return NextResponse.json({ error: 'The picture could not be read. Nothing was sent.' }, { status: 500 })
+    }
+  } else {
+    ;[referenceImageSigned, endImageSigned] = await Promise.all([
+      toFalFetchableUrl(referenceImageUrl),
+      toFalFetchableUrl(endImageUrl),
+    ])
+  }
   // A mask marks part of the input image, so it means nothing without one.
   if (maskUrl && (!model.maskParam || !referenceImageUrl)) {
     await rollbackSpend(reservation.ledgerId)
@@ -266,6 +308,9 @@ export async function POST(request: NextRequest) {
     // parses, dedupes, and caps at 2 per fal's documented max.
     voiceIds: settings?.voiceIds,
     maskUrl: maskSigned || undefined,
+    views: viewsSigned,
+    faceCount: Number(settings?.faceCount) || undefined,
+    pbr: settings?.pbr === true,
   })
 
   // Batch image count — image models only (video models produce one clip).

@@ -45,6 +45,7 @@ import {
   Copy,
   Download,
   VideoCamera,
+  Cube,
   SpeakerHigh,
   ShieldCheck,
   ArrowsOut,
@@ -87,7 +88,7 @@ const ASSET_CATEGORIES: { id: AssetCategory; icon: typeof User; label: string; c
 
 interface GeneratedAsset {
   id: string
-  type: 'image' | 'video' | 'audio'
+  type: 'image' | 'video' | 'audio' | '3d'
   model: string
   prompt: string
   r2_url: string
@@ -144,7 +145,7 @@ export function LeftToolbar({
   
   const [historyOpen, setHistoryOpen] = useState(showHistory)
   const [historyExpanded, setHistoryExpanded] = useState(false)
-  const [historyFilter, setHistoryFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'uploads'>('all')
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'image' | 'video' | '3d' | 'audio' | 'uploads'>('all')
   const [historySearch, setHistorySearch] = useState('')
   const [selectedGenAsset, setSelectedGenAsset] = useState<GeneratedAsset | null>(null)
   // What the expanded panel's main area is showing. The sidebar drives this.
@@ -169,7 +170,7 @@ export function LeftToolbar({
     name: string
     description: string | null
     type: 'character' | 'prop' | 'location' | 'general'
-    assets: { id: string; r2_url: string; type: 'image' | 'video' | 'audio'; prompt: string }[]
+    assets: { id: string; r2_url: string; type: 'image' | 'video' | 'audio' | '3d'; prompt: string }[]
   } | null>(null)
 
   // Bulk-select state for the assets panel (works in both compact + expanded
@@ -246,7 +247,7 @@ export function LeftToolbar({
     name: string
     description: string | null
     type: 'character' | 'prop' | 'location' | 'general'
-    assets: { id: string; r2_url: string; type: 'image' | 'video' | 'audio'; prompt: string }[]
+    assets: { id: string; r2_url: string; type: 'image' | 'video' | 'audio' | '3d'; prompt: string }[]
   }[]>(
     foldersKey,
     fetcher,
@@ -305,6 +306,7 @@ export function LeftToolbar({
       const matchFilter = historyFilter === 'all' ||
         (historyFilter === 'image' && a.type === 'image') ||
         (historyFilter === 'video' && a.type === 'video') ||
+        (historyFilter === '3d' && a.type === '3d') ||
         (historyFilter === 'audio' && a.type === 'audio') ||
         (historyFilter === 'uploads' && a.is_upload)
       return matchSearch && matchFilter
@@ -822,7 +824,7 @@ export function LeftToolbar({
                 </h2>
                 {showFilterTabs && (
                   <div className="flex gap-1">
-                    {(['all', 'image', 'video', 'audio', 'uploads'] as const).map((filter) => (
+                    {(['all', 'image', 'video', '3d', 'audio', 'uploads'] as const).map((filter) => (
                       <button
                         key={filter}
                         onClick={() => setHistoryFilter(filter)}
@@ -832,7 +834,7 @@ export function LeftToolbar({
                             : 'text-muted-foreground hover:text-foreground hover:bg-white/5'
                         }`}
                       >
-                        {filter.charAt(0).toUpperCase() + filter.slice(1)}
+                        {filter === '3d' ? '3D' : filter.charAt(0).toUpperCase() + filter.slice(1)}
                       </button>
                     ))}
                   </div>
@@ -1156,6 +1158,11 @@ export function LeftToolbar({
                                     <VideoCamera size={12} className="text-white" />
                                   </div>
                                 )}
+                                {a.type === '3d' && (
+                                  <div className="w-5 h-5 rounded bg-black/60 flex items-center justify-center">
+                                    <Cube size={12} className="text-white" />
+                                  </div>
+                                )}
                                 {a.type === 'audio' && (
                                   <div className="w-5 h-5 rounded bg-amber-500/80 flex items-center justify-center">
                                     <SpeakerHigh size={12} className="text-white" />
@@ -1238,6 +1245,11 @@ export function LeftToolbar({
                                   <VideoCamera size={12} className="text-white" />
                                 </div>
                               )}
+                              {asset.type === '3d' && (
+                                <div className="w-5 h-5 rounded bg-black/60 flex items-center justify-center">
+                                  <Cube size={12} className="text-white" />
+                                </div>
+                              )}
                               {asset.type === 'audio' && (
                                 <div className="w-5 h-5 rounded bg-amber-500/80 flex items-center justify-center">
                                   <SpeakerHigh size={12} className="text-white" />
@@ -1316,7 +1328,7 @@ export function LeftToolbar({
                 <div className="space-y-3 text-sm">
                   <div className="flex justify-between text-muted-foreground/60">
                     <span>Type</span>
-                    <span className="text-foreground capitalize">{selectedGenAsset.type}</span>
+                    <span className="text-foreground capitalize">{selectedGenAsset.type === '3d' ? '3D' : selectedGenAsset.type}</span>
                   </div>
                   <div className="flex justify-between text-muted-foreground/60">
                     <span>Date Created</span>
@@ -1579,7 +1591,7 @@ export function LeftToolbar({
 
         {/* Filter tabs */}
         <div className="flex gap-1 px-3 py-2 border-b border-border/30">
-          {(['all', 'image', 'video', 'audio', 'uploads'] as const).map((filter) => (
+          {(['all', 'image', 'video', '3d', 'audio', 'uploads'] as const).map((filter) => (
             <button
               key={filter}
               onClick={() => setHistoryFilter(filter)}
@@ -1589,7 +1601,7 @@ export function LeftToolbar({
                   : 'text-muted-foreground hover:text-foreground hover:bg-white/5'
               }`}
             >
-              {filter.charAt(0).toUpperCase() + filter.slice(1)}
+              {filter === '3d' ? '3D' : filter.charAt(0).toUpperCase() + filter.slice(1)}
             </button>
           ))}
         </div>
@@ -1779,6 +1791,11 @@ export function LeftToolbar({
                                   <VideoCamera size={10} className="text-white" />
                                 </div>
                               )}
+                              {asset.type === '3d' && (
+                                <div className="w-4 h-4 rounded bg-black/60 flex items-center justify-center">
+                                  <Cube size={10} className="text-white" />
+                                </div>
+                              )}
                               {asset.type === 'audio' && (
                                 <div className="w-4 h-4 rounded bg-amber-500/80 flex items-center justify-center">
                                   <SpeakerHigh size={10} className="text-white" />
@@ -1838,7 +1855,7 @@ export function LeftToolbar({
               <div className="space-y-2 mb-4 text-xs font-mono">
                 <div className="flex justify-between text-muted-foreground/60">
                   <span>Type</span>
-                  <span className="text-foreground capitalize">{selectedGenAsset.type}</span>
+                  <span className="text-foreground capitalize">{selectedGenAsset.type === '3d' ? '3D' : selectedGenAsset.type}</span>
                 </div>
                 <div className="flex justify-between text-muted-foreground/60">
                   <span>Date Created</span>

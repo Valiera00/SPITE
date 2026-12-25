@@ -17,8 +17,9 @@ import { POST as cancelGeneration } from '@/app/api/generate/cancel/route'
 import { GET as foldersGet } from '@/app/api/folders/route'
 import { POST as createProjectRoute } from '@/app/api/projects/route'
 import { getDb } from '../db'
-import { getImageModels, getVideoModels, getModelById, type ModelConfig } from '../fal-models'
-import { estimateGenerationCost } from '../fal-cost'
+import { get3dModels, getImageModels, getVideoModels, getModelById, type ModelConfig } from '../fal-models'
+import { estimateGenerationCost, type Source3d } from '../fal-cost'
+import { isModel3dUrl } from '../model3d'
 import { compileMentionsForModel, type FolderType } from '../mention-prompt'
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
@@ -26,7 +27,7 @@ import { providerForEndpoint, resolveRoute } from '../model-routing'
 import { getR2Client, isRasterImage, isThumbnailable } from '../r2-upload'
 import { assetExpiresAt } from '../retention'
 import { estimateSeconds, spokenDuration } from '../generation-timings'
-import { getOrCreateThumbnail, imageSize, originalSize, renderPreview, sizeFromHeader } from '../thumbnails'
+import { getModel3dStill, getOrCreateThumbnail, imageSize, originalSize, renderPreview, sizeFromHeader } from '../thumbnails'
 import { labelFromPrompt } from '../auto-name'
 import { getMcpAutoBoard, getMcpHourlyLimitUsd } from './access'
 import {
@@ -173,9 +174,18 @@ function shapeOf(width: number, height: number): string {
   return near ? near[0] : `${r >= 1 ? r.toFixed(2) + ':1' : '1:' + (1 / r).toFixed(2)}`
 }
 
-/** A stored image as something Claude can look at, with its shape. Null for video, or when it can’t be read. */
+/** A stored image as something Claude can look at, with its shape; for a 3D model, its still. Null for video, or when it can’t be read. */
 async function pictureOf(url: string, size: 'small' | 'large' = 'small'): Promise<Picture | null> {
   const key = r2KeyOf(url)
+  if (key && isModel3dUrl(key)) {
+    const still = await getModel3dStill(key)
+    if (!still) return null
+    const dims = await imageSize(still)
+    return {
+      content: { type: 'image', data: still.toString('base64'), mimeType: 'image/webp' },
+      shape: dims ? shapeOf(dims.width, dims.height) : 'unknown',
+    }
+  }
   if (!key || !isThumbnailable(key)) return null
   if (size === 'large') {
     const p = await renderPreview(key, 1280)
@@ -213,7 +223,7 @@ async function imageOf(url: string, size: 'small' | 'large' = 'small'): Promise<
 // seconds of autosave.
 interface BoardItem {
   nodeId: string
-  kind: 'image' | 'video' | 'audio'
+  kind: 'image' | 'video' | 'audio' | '3d'
   made: 'generated' | 'reference'
   label: string
   /** The label is just the first words of the prompt, not a name someone gave it. */
@@ -224,7 +234,7 @@ interface BoardItem {
   url: string
   /** A still that stands for a clip. */
   posterUrl?: string
-  settings: Record<string, string | boolean>
+  settings: Record<string, string | number | boolean>
   folders: string[]
   /** When the node was put on the board, and when it last generated. */
   addedAt?: string
@@ -272,15 +282,20 @@ async function loadBoard(projectId: string): Promise<Board> {
     const byName = /\.(mp4|mov|webm|m4v)(\?|$)/i.test(url) ? 'video' : /\.(mp3|wav|m4a|ogg|flac)(\?|$)/i.test(url) ? 'audio' : null
     const kind: BoardItem['kind'] =
       r.type === 'videoGen' ? 'video'
+      : r.type === 'model3dGen' ? '3d'
       : d.mediaType === 'video' || d.mediaType === 'audio' ? d.mediaType
       : byName ?? 'image'
-    const generated = r.type === 'imageGen' || r.type === 'videoGen'
+    const generated = r.type === 'imageGen' || r.type === 'videoGen' || r.type === 'model3dGen'
     const prompt = typeof d.prompt === 'string' && d.prompt.trim() ? d.prompt.trim() : undefined
     const label = typeof d.label === 'string' ? d.label.trim() : ''
-    const settings: Record<string, string | boolean> = {}
+    const settings: Record<string, string | number | boolean> = {}
     if (generated) {
       for (const [key, name] of [['aspectRatio', 'aspect_ratio'], ['resolution', 'resolution'], ['quality', 'quality'], ['duration', 'duration']] as const) {
         if (typeof d[key] === 'string' && d[key]) settings[name] = d[key] as string
+      }
+      if (r.type === 'model3dGen') {
+        if (typeof d.faceCount === 'number') settings.polygons = d.faceCount
+        if (typeof d.pbr === 'boolean') settings.pbr = d.pbr
       }
       if (r.type === 'videoGen' && typeof d.enableAudio === 'boolean') settings.sound = d.enableAudio
     }
@@ -317,6 +332,7 @@ async function loadBoard(projectId: string): Promise<Board> {
     const role =
       handle === 'end-frame-in' ? 'end_frame'
       : handle === 'reference-in' ? 'reference'
+      : handle === 'views-in' ? 'other_side'
       : handle === 'video-in' ? 'source_video'
       : handle === 'audio-in' ? 'audio'
       : handle === 'prompt-in' || typeOf.get(source) === 'prompt' ? 'prompt'
@@ -376,7 +392,7 @@ const boardDetail = (b: BoardItem, board: Board) => {
   }
 }
 
-const allModels = (): ModelConfig[] => [...getImageModels(), ...getVideoModels()]
+const allModels = (): ModelConfig[] => [...getImageModels(), ...getVideoModels(), ...get3dModels()]
 
 const takesText = (m: ModelConfig) => m.inputTypes.includes('text')
 const takesImage = (m: ModelConfig) => m.inputTypes.includes('image')
@@ -413,7 +429,7 @@ async function pricingProvider(model: ModelConfig) {
   return route.kind === 'direct' ? await route.provider.pricingId() : ('fal' as const)
 }
 
-interface PriceOptions { resolution?: string; quality?: string; durationSeconds?: number; audio?: boolean; autoDuration?: boolean }
+interface PriceOptions { resolution?: string; quality?: string; durationSeconds?: number; audio?: boolean; autoDuration?: boolean; source?: Source3d }
 
 /** Estimated price of ONE output at these settings. Null when SPITE has no price for the model. */
 async function priceOf(model: ModelConfig, o: PriceOptions = {}): Promise<number | null> {
@@ -425,9 +441,11 @@ const briefView = (b: Brief) => ({
   summary: b.summary,
   images_left: Math.max(0, b.maxImages - b.usedImages),
   videos_left: Math.max(0, b.maxVideos - b.usedVideos),
+  models_3d_left: Math.max(0, b.max3d - b.used3d),
   models: b.models ?? 'any',
   max_price_per_image: b.maxPricePerImage === null ? 'none set' : usd(b.maxPricePerImage),
   max_price_per_video: b.maxPricePerVideo === null ? 'none set' : usd(b.maxPricePerVideo),
+  max_price_per_3d_model: b.maxPricePer3d === null ? 'none set' : usd(b.maxPricePer3d),
   valid_until: b.expiresAt,
 })
 
@@ -442,6 +460,8 @@ const draftView = (d: Draft) => ({
 })
 
 const VIDEO_NOTE = 'is a video. It can’t be previewed here; the user can watch it in the project’s library in SPITE.'
+const model3dNote = (hasStill: boolean) =>
+  `is a 3D model (GLB). ${hasStill ? 'This is one still of it' : 'It has no still to show here'}; the user can turn it in SPITE, and download_link gives the file.`
 
 /** "about 3 min 20s (slow runs about 5 min), going by 12 earlier runs", or that it's too early to say. */
 async function usualTime(q: { modelId: string; provider: string; resolution?: unknown; quality?: unknown; duration?: unknown }): Promise<{ words: string; typical: number | null }> {
@@ -462,7 +482,7 @@ async function usualTime(q: { modelId: string; provider: string; resolution?: un
 // short of the five minutes after which HTTP clients give up on a silent reply.
 const MAX_WAIT_SECONDS = process.env.VERCEL ? 40 : 200
 
-const kindOf = (job: Job): Kind => (getModelById(job.modelId)?.category === 'video' ? 'video' : 'image')
+const kindOf = (job: Job): Kind => getModelById(job.modelId)?.category ?? 'image'
 
 // ---------------------------------------------------------------------------
 // Tools
@@ -577,7 +597,7 @@ const TOOLS: ToolDef[] = [
       return [text({
         name: project.name,
         mode: project.mode,
-        board: { images: onBoard('image'), videos: onBoard('video'), sounds: onBoard('audio'), see: 'view_board' },
+        board: { images: onBoard('image'), videos: onBoard('video'), sounds: onBoard('audio'), models_3d: onBoard('3d'), see: 'view_board' },
         folders: folders.map((f) => ({
           tag: `@${tagFromName(f.name)}`,
           name: f.name,
@@ -636,14 +656,14 @@ const TOOLS: ToolDef[] = [
     name: 'view_board',
     title: 'Look at the board',
     description:
-      'What is on a project’s board: every node holding an image, clip or sound, oldest first, with its node_id, prompt (shortened), model, when it was made and which nodes it was made from. ' +
+      'What is on a project’s board: every node holding an image, clip, sound or 3D model, oldest first, with its node_id, prompt (shortened), model, when it was made and which nodes it was made from. ' +
       'This is the user’s existing work, whoever made it. A node_id can be used as an input to the generate tools (input_image, first_frame, end_frame, source_video, reference_images). ' +
-      'Set show_images to see them, each captioned with its shape; clips show their poster frame. view_node gives one node’s full prompt, settings and wiring. Results are paged.',
+      'Set show_images to see them, each captioned with its shape; clips show their poster frame and 3D models their still. view_node gives one node’s full prompt, settings and wiring. Results are paged.',
     inputSchema: {
       type: 'object',
       properties: {
         project_id: projectIdProp,
-        kind: { type: 'string', enum: ['image', 'video', 'audio', 'all'], description: 'Default all.' },
+        kind: { type: 'string', enum: ['image', 'video', 'audio', '3d', 'all'], description: 'Default all.' },
         made: { type: 'string', enum: ['generated', 'reference', 'all'], description: 'Generated in SPITE, or brought in as a reference. Default all.' },
         search: { type: 'string', description: 'Only nodes whose label or full prompt contains this text.' },
         limit: { type: 'integer', minimum: 1, maximum: 60, description: 'How many to list. Default 30.' },
@@ -657,7 +677,7 @@ const TOOLS: ToolDef[] = [
     run: async (args) => {
       const project = await requireProject(args)
       const kind = str(args, 'kind', false) || 'all'
-      if (!['image', 'video', 'audio', 'all'].includes(kind)) throw new ToolError('"kind" must be image, video, audio or all.')
+      if (!['image', 'video', 'audio', '3d', 'all'].includes(kind)) throw new ToolError('"kind" must be image, video, audio, 3d or all.')
       const made = str(args, 'made', false) || 'all'
       if (!['generated', 'reference', 'all'].includes(made)) throw new ToolError('"made" must be generated, reference or all.')
       const search = (str(args, 'search', false) || '').toLowerCase()
@@ -668,7 +688,7 @@ const TOOLS: ToolDef[] = [
         (kind === 'all' || b.kind === kind) &&
         (made === 'all' || b.made === made) &&
         (!search || b.label.toLowerCase().includes(search) || (b.prompt || '').toLowerCase().includes(search)))
-      if (all.length === 0) return [text(search || kind !== 'all' || made !== 'all' ? 'Nothing on the board matches that.' : 'This board has no images, clips or sounds yet.')]
+      if (all.length === 0) return [text(search || kind !== 'all' || made !== 'all' ? 'Nothing on the board matches that.' : 'This board has no images, clips, sounds or 3D models yet.')]
       const page = all.slice(offset, offset + limit)
       const out: Content[] = [text({
         total: all.length,
@@ -681,9 +701,9 @@ const TOOLS: ToolDef[] = [
       if (args.show_images === true) {
         const PICTURES = 30
         for (const b of page.slice(0, PICTURES)) {
-          const pic = b.kind === 'image' ? await pictureOf(b.url) : b.posterUrl ? await pictureOf(b.posterUrl) : null
+          const pic = b.kind === 'image' || b.kind === '3d' ? await pictureOf(b.url) : b.posterUrl ? await pictureOf(b.posterUrl) : null
           if (!pic) continue
-          const caption = [b.nodeId, pic.shape !== 'unknown' ? pic.shape : '', b.kind === 'video' ? 'poster frame of a clip' : '', b.label && !b.labelIsAuto ? `"${b.label}"` : '']
+          const caption = [b.nodeId, pic.shape !== 'unknown' ? pic.shape : '', b.kind === 'video' ? 'poster frame of a clip' : b.kind === '3d' ? 'still of a 3D model' : '', b.label && !b.labelIsAuto ? `"${b.label}"` : '']
           out.push(text(caption.filter(Boolean).join(' \u00b7 ')), pic.content)
         }
         if (page.length > PICTURES) out.push(text(`Pictures shown for the first ${PICTURES} only; page with offset for the rest.`))
@@ -697,7 +717,7 @@ const TOOLS: ToolDef[] = [
     title: 'Look at a board node',
     description:
       'Everything about one node on the board: its full prompt (and any prompt nodes wired into it), model and settings, which nodes it was made from and which use it, when it was made, ' +
-      'and the picture with its pixel size and shape. For a clip the picture is the poster frame; the clip itself can’t be watched here. Use it to match or build on earlier work exactly.',
+      'and the picture with its pixel size and shape. For a clip the picture is the poster frame; the clip itself can’t be watched here; for a 3D model it is a still. Use it to match or build on earlier work exactly.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -716,18 +736,19 @@ const TOOLS: ToolDef[] = [
       if (!['small', 'large', 'none'].includes(sizeArg)) throw new ToolError('"size" must be small, large or none.')
       const board = await loadBoard(project.id)
       const node = board.byId.get(nodeId)
-      if (!node) throw new ToolError(`No node "${nodeId}" with an image, clip or sound on this board. Call view_board for the ids.`)
+      if (!node) throw new ToolError(`No node "${nodeId}" with an image, clip, sound or 3D model on this board. Call view_board for the ids.`)
       const detail = boardDetail(node, board)
       if (sizeArg === 'none') return [text(detail)]
-      const source = node.kind === 'image' ? node.url : node.posterUrl
+      const source = node.kind === 'image' || node.kind === '3d' ? node.url : node.posterUrl
       const pic = source ? await pictureOf(source, sizeArg as 'small' | 'large') : null
       if (!pic) {
-        return [text(detail), text(node.kind === 'image' ? 'This image can’t be shown here.' : 'This one has no picture to show here; the user can play it in SPITE.')]
+        return [text(detail), text(node.kind === 'image' ? 'This image can’t be shown here.' : 'This one has no picture to show here; the user can open it in SPITE.')]
       }
       const picture = {
         shape: pic.shape,
         ...(pic.pixels ? { pixels: pic.pixels } : {}),
         ...(node.kind === 'video' ? { of: 'the clip’s poster frame, which may be smaller than the clip' } : {}),
+        ...(node.kind === '3d' ? { of: 'one still of the 3D model; the user can turn it in SPITE' } : {}),
       }
       return [text({ ...detail, picture }), pic.content]
     },
@@ -737,12 +758,12 @@ const TOOLS: ToolDef[] = [
     name: 'list_models',
     title: 'List models',
     description:
-      'The image and video models this SPITE can generate with: their options, what inputs they take, and what one output costs. ' +
+      'The image, video and 3D models this SPITE can generate with: their options, what inputs they take, and what one output costs. ' +
       'Use it to propose a brief with real prices. Video is priced per second unless it says per clip: one clip costs the per-second price times its length, ' +
       'and each per-second model also lists the price of a clip at its default length. Set a brief’s price ceilings at or above these exact figures.',
     inputSchema: {
       type: 'object',
-      properties: { kind: { type: 'string', enum: ['image', 'video', 'all'], description: 'Default all.' } },
+      properties: { kind: { type: 'string', enum: ['image', 'video', '3d', 'all'], description: 'Default all.' } },
       additionalProperties: false,
     },
     annotations: readOnly,
@@ -753,7 +774,7 @@ const TOOLS: ToolDef[] = [
     name: 'agree_brief',
     title: 'Record the agreed brief',
     description:
-      'Records what the user has agreed you may do in a project: how many images and/or videos, optionally with which models and up to what price each. ' +
+      'Records what the user has agreed you may do in a project: how many images, videos and/or 3D models, optionally with which models and up to what price each. ' +
       'SPITE enforces it; the generate tools refuse anything outside it. ' +
       'Call this ONLY after the user has explicitly approved this exact brief in the conversation. Propose it first, with prices from list_models, and wait for a yes. ' +
       'To go beyond a brief (more tries, a pricier model or setting, longer clips), ask the user and record a new one; a new brief replaces the old. A brief lasts 12 hours.',
@@ -764,9 +785,11 @@ const TOOLS: ToolDef[] = [
         summary: { type: 'string', description: 'The brief in the words the user agreed to, e.g. "Up to 8 stills of the rooftop shot on Nano Banana Pro at 2K, then 2 five-second clips on Kling 4.0 Flash".' },
         max_images: { type: 'integer', minimum: 0, maximum: 2000, description: 'Most images you may generate under this brief. Default 0.' },
         max_videos: { type: 'integer', minimum: 0, maximum: 500, description: 'Most videos you may generate under this brief. Default 0.' },
+        max_3d_models: { type: 'integer', minimum: 0, maximum: 200, description: 'Most 3D models you may generate under this brief. Default 0.' },
         models: { type: 'array', items: { type: 'string' }, description: 'Model ids allowed. Omit to allow any model.' },
         max_price_per_image: { type: 'number', minimum: 0, description: 'Highest price in USD for one image. Omit for no cap beyond SPITE’s own limits.' },
         max_price_per_video: { type: 'number', minimum: 0, description: 'Highest price in USD for one whole clip (price per second times length). Omit for no cap beyond SPITE’s own limits.' },
+        max_price_per_3d_model: { type: 'number', minimum: 0, description: 'Highest price in USD for one 3D model. Omit for no cap beyond SPITE’s own limits.' },
       },
       required: ['project_id', 'summary'],
       additionalProperties: false,
@@ -777,7 +800,8 @@ const TOOLS: ToolDef[] = [
       const summary = str(args, 'summary')!.slice(0, 600)
       const maxImages = int(args, 'max_images', 0, 2000, 0)
       const maxVideos = int(args, 'max_videos', 0, 500, 0)
-      if (maxImages + maxVideos === 0) throw new ToolError('A brief needs max_images or max_videos above 0.')
+      const max3d = int(args, 'max_3d_models', 0, 200, 0)
+      if (maxImages + maxVideos + max3d === 0) throw new ToolError('A brief needs max_images, max_videos or max_3d_models above 0.')
       let models: string[] | null = null
       if (args.models !== undefined && args.models !== null) {
         if (!Array.isArray(args.models) || args.models.some((m) => typeof m !== 'string')) throw new ToolError('"models" must be a list of model ids.')
@@ -795,6 +819,7 @@ const TOOLS: ToolDef[] = [
       const brief = await startBrief({
         projectId: project.id, summary, maxImages, maxVideos, models,
         maxPricePerImage: cap('max_price_per_image'), maxPricePerVideo: cap('max_price_per_video'),
+        max3d, maxPricePer3d: cap('max_price_per_3d_model'),
       })
       return [text({ recorded: true, project: project.name, brief: briefView(brief) })]
     },
@@ -861,6 +886,41 @@ const TOOLS: ToolDef[] = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     run: (args) => generate('video', args),
+  },
+
+  {
+    name: 'generate_3d',
+    title: 'Generate 3D models',
+    description:
+      'Starts 3D model generations in a project, inside the agreed brief (max_3d_models). Each comes back as a GLB file, which Blender and most 3D software open; download_link gives the file. ' +
+      'Works from a front_image, a clear picture of ONE whole object or character on a plain background, or from a prompt alone; never both. ' +
+      'other_sides adds pictures of the same thing from other sides, which makes the unseen parts right instead of guessed, at a higher price. ' +
+      'Results are numbered drafts: on the board by themselves or in the library, by the owner’s setting (get_project says which). check_jobs shows a still; the user can turn the model in SPITE. ' +
+      'Returns job ids at once; 3D takes minutes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: projectIdProp,
+        model: { type: 'string', description: '3D model id from list_models. Default: the first one listed there.' },
+        prompt: { type: 'string', description: 'What to make, up to 1024 characters. Only without front_image.' },
+        front_image: { type: ['integer', 'string'], description: 'Picture of the front: a draft number or a board node_id.' },
+        other_sides: {
+          type: 'object',
+          description: 'Pictures of other sides of the same thing, each a draft number or a board node_id. Needs front_image.',
+          properties: Object.fromEntries(['back', 'left', 'right', 'left_front', 'right_front', 'top', 'bottom'].map((v) => [v, { type: ['integer', 'string'] }])),
+          additionalProperties: false,
+        },
+        output: { type: 'string', enum: ['textured', 'geometry'], description: 'textured (default), or geometry for the bare shape, which is cheaper.' },
+        texture: { type: 'string', description: 'Texture size, one of the model’s texture_sizes. Default 4k. Textured only.' },
+        polygons: { type: 'integer', minimum: 1000, maximum: 2000000, description: 'How many polygons to aim for. Default 500000. Fewer for background props, more only for close-ups: files get heavy.' },
+        pbr: { type: 'boolean', description: 'Also make roughness and metal maps, for realistic relighting. Default false. Textured only.' },
+        count: { type: 'integer', minimum: 1, maximum: 5, description: 'How many separate tries. Default 1.' },
+      },
+      required: ['project_id'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    run: generate3d,
   },
 
   {
@@ -989,8 +1049,8 @@ const TOOLS: ToolDef[] = [
     name: 'list_drafts',
     title: 'List drafts',
     description:
-      'The images and videos you have made in a project, by draft number. state "draft" = in the library only, "kept" = waiting to appear on the board, "on_board" = placed. ' +
-      'Set show_images to look at the image drafts again.',
+      'The images, videos and 3D models you have made in a project, by draft number. state "draft" = in the library only, "kept" = waiting to appear on the board, "on_board" = placed. ' +
+      'Set show_images to look at the image drafts (and stills of 3D ones) again.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1011,7 +1071,7 @@ const TOOLS: ToolDef[] = [
       if (drafts.length === 0) return [text(state === 'all' ? 'No drafts in this project yet.' : `No drafts in state "${state}".`)]
       const out: Content[] = [text(drafts.map(draftView))]
       if (args.show_images === true) {
-        for (const d of drafts.filter((x) => x.type === 'image').slice(-12)) {
+        for (const d of drafts.filter((x) => x.type === 'image' || x.type === '3d').slice(-12)) {
           const img = await imageOf(d.url)
           if (img) out.push(text(`Draft ${d.number}`), img)
         }
@@ -1023,7 +1083,7 @@ const TOOLS: ToolDef[] = [
   {
     name: 'view_draft',
     title: 'Look at a draft',
-    description: 'Shows one image draft, small or large. Use large to judge detail before recommending what to keep. Video drafts can’t be shown.',
+    description: 'Shows one image draft, small or large. Use large to judge detail before recommending what to keep. For a 3D draft it shows a still. Video drafts can’t be shown.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1043,6 +1103,9 @@ const TOOLS: ToolDef[] = [
       if (!draft) throw new ToolError(`There is no draft ${number} in this project (it may have been cleared from the library).`)
       if (draft.type === 'video') return [text(draftView(draft)), text(`Draft ${draft.number} ${VIDEO_NOTE}`)]
       const pic = await pictureOf(draft.url, size)
+      if (draft.type === '3d') {
+        return [text(draftView(draft)), text(`Draft ${draft.number} ${model3dNote(!!pic)}`), ...(pic ? [pic.content] : [])]
+      }
       if (!pic) return [text(draftView(draft)), text('This draft can’t be shown as an image here.')]
       const pixels = pic.pixels || (await sizeLine(draft.url))
       return [text({ ...draftView(draft), ...(pixels ? { pixels } : {}), shape: pic.shape }), pic.content]
@@ -1169,11 +1232,36 @@ async function importImage(args: Args): Promise<Content[]> {
 
 async function listModels(args: Args): Promise<Content[]> {
   const kind = str(args, 'kind', false) || 'all'
-  if (!['image', 'video', 'all'].includes(kind)) throw new ToolError('"kind" must be image, video or all.')
+  if (!['image', 'video', '3d', 'all'].includes(kind)) throw new ToolError('"kind" must be image, video, 3d or all.')
   const show = (p: number | null) => (p === null ? 'unknown' : usd(p))
   const out: Record<string, unknown>[] = []
   for (const m of allModels()) {
     if (kind !== 'all' && m.category !== kind) continue
+    if (m.category === '3d') {
+      const price = async (source: Source3d) => {
+        const row: Record<string, string> = {}
+        for (const r of m.resolutions || []) row[`textured, ${r} texture`] = show(await priceOf(m, { quality: 'textured', resolution: r, source }))
+        row['geometry only'] = show(await priceOf(m, { quality: 'geometry', source }))
+        return row
+      }
+      out.push({
+        model: m.id,
+        name: m.name,
+        kind: '3d',
+        use_with: 'generate_3d',
+        about: m.description,
+        gives: 'a GLB file',
+        output: m.qualities,
+        texture_sizes: m.resolutions,
+        default_texture: m.defaultResolution,
+        default_polygons: m.defaultFaceCount,
+        front_image: 'one, or a prompt instead',
+        other_sides: m.views,
+        folder_references: 'none',
+        price_per_model: { from_a_prompt: await price('text'), from_a_front_image: await price('image'), with_other_sides: await price('views') },
+      })
+      continue
+    }
     const tiers = m.resolutions?.length ? m.resolutions : [undefined]
     const common = {
       model: m.id,
@@ -1257,7 +1345,7 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
   const model = allModels().find((m) => m.id === modelId)
   if (!model) throw new ToolError(`Unknown model "${modelId}". Call list_models.`)
   if (model.category !== kind) {
-    throw new ToolError(`${model.name} is ${model.category === 'video' ? 'a video' : 'an image'} model. Use generate_${model.category}s for it.`)
+    throw new ToolError(`${model.name} is ${model.category === 'video' ? 'a video' : model.category === '3d' ? 'a 3D' : 'an image'} model. Use ${model.category === '3d' ? 'generate_3d' : `generate_${model.category}s`} for it.`)
   }
 
   const prompt = str(args, 'prompt', false) || ''
@@ -1285,17 +1373,7 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
     sound = args.sound
   }
 
-  // The brief is the user's standing yes. No brief, no generation.
-  const brief = await activeBrief(project.id)
-  if (!brief) {
-    throw new ToolError(
-      'No brief is agreed for this project (or the last one ran out after 12 hours). ' +
-      'Propose one to the user with prices, and once they approve, call agree_brief.',
-    )
-  }
-  if (brief.models && !brief.models.includes(model.id)) {
-    throw new ToolError(`The agreed brief allows only: ${brief.models.join(', ')}. Ask the user before using ${model.name}, then record a new brief.`)
-  }
+  const brief = await briefFor(project.id, model)
   let price = await priceOf(model, {
     resolution, quality,
     durationSeconds: duration && duration !== 'auto' ? Number.parseInt(duration, 10) || undefined : undefined,
@@ -1304,20 +1382,7 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
   })
   if (price === null) throw new ToolError(`SPITE has no price on record for ${model.name}, so it won’t run it.`)
   const cap = kind === 'video' ? brief.maxPricePerVideo : brief.maxPricePerImage
-  if (cap !== null && price > cap + 1e-9) {
-    throw new ToolError(
-      `One ${noun} at these settings is about ${usd(price)}, over the ${usd(cap)} per ${noun} in the agreed brief. ` +
-      'Pick a cheaper setting, or ask the user and record a new brief.',
-    )
-  }
-  const left = kind === 'video' ? brief.maxVideos - brief.usedVideos : brief.maxImages - brief.usedImages
-  if (count > left) {
-    throw new ToolError(
-      left > 0
-        ? `The agreed brief has ${left} ${noun}${left === 1 ? '' : 's'} left, and this asks for ${count}. Ask for fewer, or ask the user for more and record a new brief.`
-        : `The agreed brief has no ${noun}s left. Ask the user whether to continue, then record a new brief.`,
-    )
-  }
+  checkRoom(brief, kind, price, count)
 
   // Inputs: each is a draft number or the id of a node on the board. What the
   // model can take is checked before anything is looked up, so the answer is
@@ -1348,26 +1413,7 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
     }
   }
 
-  // `wire` says where the input lives, so the result can be wired to it on the board.
-  interface Input { from: string; url: string; seconds?: number; wire: { node?: string; asset?: string } }
-  let board: BoardItem[] | null = null
-  const resolveInput = async (value: unknown, key: string, want: 'image' | 'video'): Promise<Input> => {
-    const a = (t: string) => (t === 'video' ? 'a video' : t === 'audio' ? 'a sound' : 'an image')
-    const asNumber = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : null
-    if (asNumber !== null) {
-      if (!Number.isInteger(asNumber) || asNumber < 1) throw new ToolError(`"${key}": ${asNumber} isn’t a draft number.`)
-      const [draft] = await listDrafts(project.id, { numbers: [asNumber] })
-      if (!draft) throw new ToolError(`There is no draft ${asNumber} in this project.`)
-      if (draft.type !== want) throw new ToolError(`Draft ${asNumber} is ${a(draft.type)}; "${key}" needs ${a(want)}.`)
-      return { from: `draft ${asNumber}`, url: draft.url, seconds: Number.parseInt(String(draft.settings.duration ?? ''), 10) || undefined, wire: { asset: draft.assetId } }
-    }
-    if (typeof value !== 'string' || !value.trim()) throw new ToolError(`"${key}" must be a draft number or a board node_id.`)
-    board = board ?? (await boardItems(project.id))
-    const node = board.find((b) => b.nodeId === value.trim())
-    if (!node) throw new ToolError(`"${key}": there is no node "${value}" with media on this board. Call view_board for the ids.`)
-    if (node.kind !== want) throw new ToolError(`Node "${node.nodeId}" is ${a(node.kind)}; "${key}" needs ${a(want)}.`)
-    return { from: `node ${node.nodeId}`, url: node.url, seconds: Number.parseInt(String(node.settings.duration ?? ''), 10) || undefined, wire: { node: node.nodeId } }
-  }
+  const resolveInput = inputResolver(project.id)
   const first = imageArg !== undefined ? await resolveInput(imageArg, imageKey, 'image') : undefined
   const end = endArg !== undefined ? await resolveInput(endArg, 'end_frame', 'image') : undefined
   const sourceVideo = videoArg !== undefined ? await resolveInput(videoArg, 'source_video', 'video') : undefined
@@ -1520,6 +1566,116 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
     }
   }
 
+  return startJobs({
+    project, brief, kind, model, count, price, prompt, notes,
+    settings: {
+      aspectRatio, resolution, quality, duration,
+      ...(kind === 'video' ? { enableAudio: sound } : {}),
+      ...(primary ? { from: primary.from } : {}),
+      ...(end ? { endFrame: end.from } : {}),
+      ...(extras.length ? { references: extras.map((x) => x.from) } : {}),
+      ...(sourceVideo ? { sourceVideo: sourceVideo.from } : {}),
+      ...(mask ? { mask: mask.from } : {}),
+      ...(wires.length ? { wires } : {}),
+    },
+    body: {
+      modelId: model.id,
+      prompt: finalPrompt,
+      // The price was agreed for the route Settings chose; don't run it on fal
+      // at fal's higher price if that route is down.
+      noFallback: true,
+      referenceImageUrl: primary?.url,
+      ...(mask ? { maskUrl: mask.url } : {}),
+      endImageUrl: end?.url,
+      referenceGroups: hasRefs ? refGroups : undefined,
+      settings: kind === 'video'
+        ? { aspectRatio, duration, resolution, enableAudio: sound, enableLoop: false, videoUrl: sourceVideo?.url }
+        : { aspectRatio, resolution, quality, numImages: 1 },
+    },
+    usual: { resolution, quality, duration },
+  })
+}
+
+const nounOf = (kind: Kind) => (kind === '3d' ? '3D model' : kind)
+
+/** The agreed brief, provided it covers this model. */
+async function briefFor(projectId: string, model: ModelConfig): Promise<Brief> {
+  // The brief is the user's standing yes. No brief, no generation.
+  const brief = await activeBrief(projectId)
+  if (!brief) {
+    throw new ToolError(
+      'No brief is agreed for this project (or the last one ran out after 12 hours). ' +
+      'Propose one to the user with prices, and once they approve, call agree_brief.',
+    )
+  }
+  if (brief.models && !brief.models.includes(model.id)) {
+    throw new ToolError(`The agreed brief allows only: ${brief.models.join(', ')}. Ask the user before using ${model.name}, then record a new brief.`)
+  }
+  return brief
+}
+
+/** Refuses a price or a count the brief doesn't cover. */
+function checkRoom(brief: Brief, kind: Kind, price: number, count: number): void {
+  const noun = nounOf(kind)
+  const cap = kind === '3d' ? brief.maxPricePer3d : kind === 'video' ? brief.maxPricePerVideo : brief.maxPricePerImage
+  if (cap !== null && price > cap + 1e-9) {
+    throw new ToolError(
+      `One ${noun} at these settings is about ${usd(price)}, over the ${usd(cap)} per ${noun} in the agreed brief. ` +
+      'Pick a cheaper setting, or ask the user and record a new brief.',
+    )
+  }
+  const left = kind === '3d' ? brief.max3d - brief.used3d : kind === 'video' ? brief.maxVideos - brief.usedVideos : brief.maxImages - brief.usedImages
+  if (count > left) {
+    throw new ToolError(
+      left > 0
+        ? `The agreed brief has ${left} ${noun}${left === 1 ? '' : 's'} left, and this asks for ${count}. Ask for fewer, or ask the user for more and record a new brief.`
+        : `The agreed brief has no ${noun}s left. Ask the user whether to continue, then record a new brief.`,
+    )
+  }
+}
+
+// `wire` says where the input lives, so the result can be wired to it on the board.
+interface Input { from: string; url: string; name: string; seconds?: number; wire: { node?: string; asset?: string } }
+
+/** Turns draft numbers and board node ids into the files they stand for. */
+function inputResolver(projectId: string) {
+  let board: BoardItem[] | null = null
+  return async (value: unknown, key: string, want: 'image' | 'video'): Promise<Input> => {
+    const a = (t: string) => (t === 'video' ? 'a video' : t === 'audio' ? 'a sound' : t === '3d' ? 'a 3D model' : 'an image')
+    const asNumber = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : null
+    if (asNumber !== null) {
+      if (!Number.isInteger(asNumber) || asNumber < 1) throw new ToolError(`"${key}": ${asNumber} isn’t a draft number.`)
+      const [draft] = await listDrafts(projectId, { numbers: [asNumber] })
+      if (!draft) throw new ToolError(`There is no draft ${asNumber} in this project.`)
+      if (draft.type !== want) throw new ToolError(`Draft ${asNumber} is ${a(draft.type)}; "${key}" needs ${a(want)}.`)
+      return { from: `draft ${asNumber}`, url: draft.url, name: draft.prompt, seconds: Number.parseInt(String(draft.settings.duration ?? ''), 10) || undefined, wire: { asset: draft.assetId } }
+    }
+    if (typeof value !== 'string' || !value.trim()) throw new ToolError(`"${key}" must be a draft number or a board node_id.`)
+    board = board ?? (await boardItems(projectId))
+    const node = board.find((b) => b.nodeId === value.trim())
+    if (!node) throw new ToolError(`"${key}": there is no node "${value}" with media on this board. Call view_board for the ids.`)
+    if (node.kind !== want) throw new ToolError(`Node "${node.nodeId}" is ${a(node.kind)}; "${key}" needs ${a(want)}.`)
+    return { from: `node ${node.nodeId}`, url: node.url, name: node.label || node.prompt || '', seconds: Number.parseInt(String(node.settings.duration ?? ''), 10) || undefined, wire: { node: node.nodeId } }
+  }
+}
+
+/** Reserves room, submits the jobs one by one and reports what started. */
+async function startJobs(input: {
+  project: { id: string }
+  brief: Brief
+  kind: Kind
+  model: ModelConfig
+  count: number
+  price: number
+  prompt: string
+  notes: string[]
+  settings: Record<string, unknown>
+  /** What goes to the generate route. */
+  body: Record<string, unknown>
+  usual: { resolution?: unknown; quality?: unknown; duration?: unknown }
+}): Promise<Content[]> {
+  const { project, brief, kind, model, count, price, prompt, notes, settings } = input
+  const noun = nounOf(kind)
   if (!(await takeFromBrief(brief.id, kind, count))) {
     throw new ToolError('The agreed brief no longer has room for this (it changed a moment ago). Call get_project to see what is left.')
   }
@@ -1533,16 +1689,7 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
     briefId: brief.id,
     modelId: model.id,
     prompt,
-    settings: {
-      aspectRatio, resolution, quality, duration,
-      ...(kind === 'video' ? { enableAudio: sound } : {}),
-      ...(primary ? { from: primary.from } : {}),
-      ...(end ? { endFrame: end.from } : {}),
-      ...(extras.length ? { references: extras.map((x) => x.from) } : {}),
-      ...(sourceVideo ? { sourceVideo: sourceVideo.from } : {}),
-      ...(mask ? { mask: mask.from } : {}),
-      ...(wires.length ? { wires } : {}),
-    },
+    settings,
     estimatedUsd: price,
     count,
     hourlyLimitUsd: await getMcpHourlyLimitUsd(),
@@ -1555,20 +1702,7 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
     )
   }
 
-  const body = JSON.stringify({
-    modelId: model.id,
-    prompt: finalPrompt,
-    // The price was agreed for the route Settings chose; don't run it on fal
-    // at fal's higher price if that route is down.
-    noFallback: true,
-    referenceImageUrl: primary?.url,
-    ...(mask ? { maskUrl: mask.url } : {}),
-    endImageUrl: end?.url,
-    referenceGroups: hasRefs ? refGroups : undefined,
-    settings: kind === 'video'
-      ? { aspectRatio, duration, resolution, enableAudio: sound, enableLoop: false, videoUrl: sourceVideo?.url }
-      : { aspectRatio, resolution, quality, numImages: 1 },
-  })
+  const body = JSON.stringify(input.body)
 
   // One job per output, never overlapping: the same pacing the nodes use.
   const jobs: string[] = []
@@ -1609,23 +1743,97 @@ async function generate(kind: Kind, args: Args): Promise<Content[]> {
   }
 
   if (jobs.length === 0) throw new ToolError(`Nothing was started. ${failure}`)
-  const usual = await usualTime({ modelId: model.id, provider: ranOn, resolution, quality, duration })
+  const usual = await usualTime({ modelId: model.id, provider: ranOn, ...input.usual })
   const after = await activeBrief(project.id)
   return [text({
     started: jobs.length,
     job_ids: jobs,
     model: model.name,
-    [`price_per_${noun}`]: usd(actualPrice),
+    [kind === '3d' ? 'price_per_3d_model' : `price_per_${noun}`]: usd(actualPrice),
     brief_left: after
-      ? { images: Math.max(0, after.maxImages - after.usedImages), videos: Math.max(0, after.maxVideos - after.usedVideos) }
-      : { images: 0, videos: 0 },
+      ? { images: Math.max(0, after.maxImages - after.usedImages), videos: Math.max(0, after.maxVideos - after.usedVideos), models_3d: Math.max(0, after.max3d - after.used3d) }
+      : { images: 0, videos: 0, models_3d: 0 },
     ...(failure ? { stopped_early: `Only ${jobs.length} of ${count} started. ${failure}` } : {}),
     ...(notes.length ? { notes } : {}),
     usually_takes: usual.words,
     next: usual.typical !== null
       ? `Call check_jobs with wait_seconds around ${Math.min(MAX_WAIT_SECONDS, Math.max(20, usual.typical + 15))}.`
-      : kind === 'video' ? 'Call check_jobs for the results; clips can take a few minutes.' : 'Call check_jobs for the results.',
+      : kind === 'video' ? 'Call check_jobs for the results; clips can take a few minutes.' : kind === '3d' ? 'Call check_jobs for the results; a 3D model takes a few minutes.' : 'Call check_jobs for the results.',
   })]
+}
+
+// ---------------------------------------------------------------------------
+// generate_3d
+// ---------------------------------------------------------------------------
+
+async function generate3d(args: Args): Promise<Content[]> {
+  const project = await requireProject(args)
+  const count = int(args, 'count', 1, 5, 1)
+  const wanted = str(args, 'model', false)
+  const model = wanted ? allModels().find((m) => m.id === wanted) : get3dModels()[0]
+  if (!model) throw new ToolError(`Unknown model "${wanted}". Call list_models.`)
+  if (model.category !== '3d') throw new ToolError(`${model.name} doesn’t make 3D models. Call list_models with kind 3d.`)
+
+  const prompt = str(args, 'prompt', false) || ''
+  const has = (v: unknown) => v !== undefined && v !== null && v !== ''
+  const sidesArg = args.other_sides
+  if (has(sidesArg) && (typeof sidesArg !== 'object' || Array.isArray(sidesArg))) {
+    throw new ToolError('"other_sides" must name each side, e.g. { "back": 12, "left": 13 }.')
+  }
+  const sides = Object.entries((sidesArg || {}) as Record<string, unknown>).filter(([, v]) => has(v))
+  const unknownSide = sides.find(([view]) => !model.views?.includes(view))
+  if (unknownSide) throw new ToolError(`There is no side "${unknownSide[0]}". Sides: ${(model.views || []).join(', ')}.`)
+  if (sides.length && !has(args.front_image)) throw new ToolError('"other_sides" needs a "front_image" to go with.')
+  if (has(args.front_image) && prompt) throw new ToolError(`${model.name} works from a picture or a prompt, not both. Leave one out.`)
+  if (!has(args.front_image) && !prompt) throw new ToolError('Give a "front_image" or a "prompt".')
+  if (prompt.length > 1024) throw new ToolError('The prompt is too long (1024 characters at most for 3D).')
+  // Folder tags would go to the model as plain words.
+  if (/@[\w-]+/.test(prompt)) throw new ToolError(`${model.name} can’t use reference folders. Take the @Tags out, or make a picture first and pass it as "front_image".`)
+
+  const quality = str(args, 'output', false) || model.defaultQuality!
+  if (!model.qualities?.includes(quality)) throw new ToolError(`"output" must be ${model.qualities?.join(' or ')}.`)
+  const texture = str(args, 'texture', false)
+  if (texture && !model.resolutions?.includes(texture)) throw new ToolError(`"texture" must be one of ${model.resolutions?.join(', ')}.`)
+  if (has(args.pbr) && typeof args.pbr !== 'boolean') throw new ToolError('"pbr" must be true or false.')
+  if (quality === 'geometry' && (texture || args.pbr === true)) throw new ToolError('"texture" and "pbr" only apply to textured output.')
+  const resolution = texture || model.defaultResolution
+  const faceCount = int(args, 'polygons', 1000, 2_000_000, model.defaultFaceCount)
+  const pbr = args.pbr === true
+
+  const brief = await briefFor(project.id, model)
+  const price = await priceOf(model, { quality, resolution, source: sides.length ? 'views' : has(args.front_image) ? 'image' : 'text' })
+  if (price === null) throw new ToolError(`SPITE has no price on record for ${model.name}, so it won’t run it.`)
+  checkRoom(brief, '3d', price, count)
+
+  const resolveInput = inputResolver(project.id)
+  const front = has(args.front_image) ? await resolveInput(args.front_image, 'front_image', 'image') : undefined
+  const views: { view: string; input: Input }[] = []
+  for (const [view, value] of sides) views.push({ view, input: await resolveInput(value, view, 'image') })
+
+  const wires = [
+    ...(front ? [{ role: 'input', ...front.wire }] : []),
+    ...views.map((v) => ({ role: 'view', view: v.view, ...v.input.wire })),
+  ]
+  return startJobs({
+    project, brief, kind: '3d', model, count, price,
+    // Made from a picture there is no prompt: the job is named after the picture.
+    prompt: front ? `${labelFromPrompt(front.name, 6) || 'Picture'} (3D)` : prompt,
+    notes: [],
+    settings: {
+      quality, resolution, faceCount, pbr,
+      ...(front ? { from: front.from } : {}),
+      ...(views.length ? { sides: Object.fromEntries(views.map((v) => [v.view, v.input.from])) } : {}),
+      ...(wires.length ? { wires } : {}),
+    },
+    body: {
+      modelId: model.id,
+      prompt,
+      noFallback: true,
+      referenceImageUrl: front?.url,
+      settings: { quality, resolution, faceCount, pbr, views: views.map((v) => ({ view: v.view, url: v.input.url })) },
+    },
+    usual: { resolution, quality },
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -1649,7 +1857,7 @@ async function checkOne(job: Job): Promise<{ report: JobReport; newDrafts: numbe
     const q = new URLSearchParams({ request_id: job.requestId, model: job.pollModel, projectId: job.projectId, prompt: job.prompt || 'Generated asset' })
     const res = await generationStatus(new NextRequest(`http://spite.internal/api/generate/status?${q.toString()}`))
     const data = ((await res.json().catch(() => ({}))) || {}) as {
-      status?: string; error?: string; output?: { images?: string[]; videos?: string[]; url?: string }
+      status?: string; error?: string; output?: { images?: string[]; videos?: string[]; models?: string[]; url?: string }
     }
     if (data.status === 'FAILED') {
       const error = (typeof data.error === 'string' ? data.error : 'Generation failed').slice(0, 400)
@@ -1659,7 +1867,7 @@ async function checkOne(job: Job): Promise<{ report: JobReport; newDrafts: numbe
     }
     if (data.status === 'COMPLETED') {
       const out = data.output
-      const urls = out?.images?.length ? out.images : out?.videos?.length ? out.videos : out?.url ? [out.url] : []
+      const urls = out?.models?.length ? out.models : out?.images?.length ? out.images : out?.videos?.length ? out.videos : out?.url ? [out.url] : []
       const numbers: number[] = []
       for (const url of urls) {
         // The status route has just recorded each result in the library; find
@@ -1800,6 +2008,12 @@ async function checkJobs(args: Args): Promise<Content[]> {
         out.push(text(`Draft ${d.number} ${VIDEO_NOTE}`))
         continue
       }
+      if (d.type === '3d') {
+        const still = await imageOf(d.url)
+        out.push(text(`Draft ${d.number} ${model3dNote(!!still)}`))
+        if (still) out.push(still)
+        continue
+      }
       const img = await imageOf(d.url)
       const size = await sizeLine(d.url)
       if (img) out.push(text(`Draft ${d.number}${size ? ` · ${size}` : ''}`), img)
@@ -1857,14 +2071,14 @@ async function cancelJobs(args: Args): Promise<Content[]> {
 // ---------------------------------------------------------------------------
 
 export const SERVER_INSTRUCTIONS =
-  'SPITE is a canvas app for AI filmmaking. Through these tools you work in the owner’s projects: look around, bring in images, generate images and video, and get the results onto the board.\n' +
+  'SPITE is a canvas app for AI filmmaking. Through these tools you work in the owner’s projects: look around, bring in images, generate images, video and 3D models, and get the results onto the board.\n' +
   'How to work:\n' +
   '1. Find the project (list_projects, get_project), or make one (create_project). Look at what is already there before proposing anything: view_board for the images and clips on the board, view_folder for reference folders. To use a file from outside SPITE, bring it in with import_image.\n' +
   '2. Before generating anything, agree a brief with the user: what you will make, how many tries, which models and settings, and what each costs (list_models). Record it with agree_brief only after they say yes. Inside the brief, work freely; for anything beyond it, ask first.\n' +
-  '3. generate_images or generate_videos, then check_jobs. Anything on the board or any earlier draft can be an input (a board node_id or a draft number). Results are numbered drafts. Look at image drafts and say what you think. You cannot watch video: ask the user to review clips in SPITE.\n' +
+  '3. generate_images, generate_videos or generate_3d, then check_jobs. Anything on the board or any earlier draft can be an input (a board node_id or a draft number). Results are numbered drafts. Look at image drafts and say what you think. You cannot watch video: ask the user to review clips in SPITE.\n' +
   '4. Depending on the owner’s setting (get_project says which), results either appear on the board by themselves, wired to what they were made from, or wait in the library until keep_drafts puts the ones the user wants there.\n' +
   'When a tool here gets in your way (refuses what it shouldn’t, tells you something wrong, or is missing what you need), file it with send_feedback and tell the user you did; then carry on.\n' +
-  'Generation costs the user real money, video most of all: quote prices per image and per clip, and never start more than was agreed. You cannot delete or change anything on the board, and cannot change settings.'
+  'Generation costs the user real money, video most of all: quote prices per image, clip and 3D model, and never start more than was agreed. You cannot delete or change anything on the board, and cannot change settings.'
 
 export function listTools() {
   return TOOLS.map(({ name, title, description, inputSchema, annotations }) => ({ name, title, description, inputSchema, annotations }))

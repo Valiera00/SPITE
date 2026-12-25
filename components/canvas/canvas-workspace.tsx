@@ -43,6 +43,7 @@ import { MapTrifold, X } from '@phosphor-icons/react'
 import { AddNodeMenu } from './add-node-menu'
 import { ImageNode } from './nodes/image-node'
 import { VideoNode } from './nodes/video-node'
+import { Model3dNode } from './nodes/model3d-node'
 import { PromptNode } from './nodes/prompt-node'
 import { ReferenceNode } from './nodes/reference-node'
 import { CommentNode } from './nodes/comment-node'
@@ -52,6 +53,7 @@ import { CompressNode } from './nodes/compress-node'
 const NODE_TYPES: NodeTypes = {
   imageGen: ImageNode,
   videoGen: VideoNode,
+  model3dGen: Model3dNode,
   prompt: PromptNode,
   reference: ReferenceNode,
   comment: CommentNode,
@@ -136,7 +138,7 @@ function makeAssetId() { return `asset-${assetCount++}` }
 // Connection type validation rules
 const CONNECTION_RULES: Record<string, string[]> = {
   'prompt-out': ['prompt-in'],
-  'image-out': ['image-in', 'end-frame-in', 'reference-in'],
+  'image-out': ['image-in', 'end-frame-in', 'reference-in', 'views-in'],
   'video-out': ['video-in'],
   // Audio reference → Kling 2.6 voice input. Without this the audio-out
   // handle had no allowed target, so the edge was rejected and the whole
@@ -152,6 +154,7 @@ const HANDLE_NAMES: Record<string, string> = {
   'image-in': 'First frame / image input',
   'end-frame-in': 'End frame',
   'reference-in': 'Reference image',
+  'views-in': 'Other sides',
   'video-out': 'Video output',
   'video-in': 'Video input',
   'audio-out': 'Audio output',
@@ -185,6 +188,7 @@ function makeNode(
   const labels: Record<string, string> = {
     imageGen: `Image Generator #${count}`,
     videoGen: `Video Generator #${count}`,
+    model3dGen: `3D Generator #${count}`,
     prompt: `Prompt #${count}`,
     reference: `Reference Asset #${count}`,
     compress: `Compress #${count}`,
@@ -309,7 +313,7 @@ function CanvasInner({ projectId }: { projectId: string }) {
   const activeJobCount = useMemo(
     () =>
       nodes.filter(n => {
-        if (n.type !== 'imageGen' && n.type !== 'videoGen') return false
+        if (n.type !== 'imageGen' && n.type !== 'videoGen' && n.type !== 'model3dGen') return false
         const s = (n.data as any)?.status as string | undefined
         return s === 'submitting' || s === 'in_queue' || s === 'in_progress'
       }).length,
@@ -693,7 +697,13 @@ function CanvasInner({ projectId }: { projectId: string }) {
 
       // Create node for this asset. Tag with the active scene so it
       // shows on the scene the user actually dropped it into.
-      const newNode: Node = {
+      const newNode: Node = asset.type === '3d' ? {
+        // A 3D model goes back into the node that can show it.
+        id: makeId(),
+        type: 'model3dGen',
+        position: flowPos,
+        data: { assetId: asset.id, outputUrl: asset.r2_url, label: asset.prompt || '3D model', sceneId: activeSceneId },
+      } : {
         id: `ref-${Date.now()}`,
         type: 'reference',
         position: flowPos,
@@ -1131,7 +1141,7 @@ function CanvasInner({ projectId }: { projectId: string }) {
     const emptyFlags = sceneEdges.map(e => {
       const isMediaCord =
         (e.sourceHandle && /image-out|video-out|audio-out/.test(e.sourceHandle)) ||
-        (e.targetHandle && /image-in|video-in|reference-in|end-frame-in/.test(e.targetHandle))
+        (e.targetHandle && /image-in|video-in|reference-in|end-frame-in|views-in/.test(e.targetHandle))
       if (!isMediaCord) return false
       return nodeHasNoMedia(nodeById.get(e.source)?.data as Record<string, unknown>)
     })

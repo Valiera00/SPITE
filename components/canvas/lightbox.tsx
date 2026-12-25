@@ -3,16 +3,17 @@
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from '@phosphor-icons/react'
+import { ModelViewer } from './model-viewer'
 
 interface LightboxProps {
   open: boolean
   url: string | null | undefined
-  type: 'image' | 'video'
+  type: 'image' | 'video' | '3d'
   onClose: () => void
   muted?: boolean          // video only: start the preview muted
 }
 
-// Full-screen preview overlay for image/video node outputs. Click outside
+// Full-screen preview overlay for image/video/3D node outputs. Click outside
 // the media or press Escape to close.
 export function Lightbox({ open, url, type, onClose, muted = false }: LightboxProps) {
   useEffect(() => {
@@ -60,7 +61,9 @@ export function Lightbox({ open, url, type, onClose, muted = false }: LightboxPr
         style={{ width: '95vw', height: '95vh' }}
         onClick={(e) => e.stopPropagation()}
       >
-        {type === 'video' ? (
+        {type === '3d' ? (
+          <ModelViewer url={url} className="cursor-grab active:cursor-grabbing" />
+        ) : type === 'video' ? (
           <video
             src={url}
             controls

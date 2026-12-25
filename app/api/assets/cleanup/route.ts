@@ -155,20 +155,21 @@ async function runCleanup(request: NextRequest) {
     // Tell the user, per project: "Deleted 3 assets from Project X". Logged, not
     // toasted — nobody is watching at 04:00. The next page load shows it.
     const deletedIds = new Set(result.map((r) => r.id as string))
-    const perProject = new Map<string, { name: string; images: number; videos: number }>()
+    const perProject = new Map<string, { name: string; images: number; videos: number; models: number }>()
     for (const a of expiredAssets) {
       if (!deletedIds.has(a.id as string)) continue
       const key = (a.project_id as string) || 'unknown'
-      const e = perProject.get(key) || { name: a.project_name as string, images: 0, videos: 0 }
-      if (a.type === 'video') e.videos++; else e.images++
+      const e = perProject.get(key) || { name: a.project_name as string, images: 0, videos: 0, models: 0 }
+      if (a.type === 'video') e.videos++; else if (a.type === '3d') e.models++; else e.images++
       perProject.set(key, e)
     }
     for (const [projectId, e] of perProject) {
-      const n = e.images + e.videos
-      const what = e.videos && e.images ? `${n} assets` : e.videos ? `${n} video${n === 1 ? '' : 's'}` : `${n} image${n === 1 ? '' : 's'}`
+      const n = e.images + e.videos + e.models
+      const s = n === 1 ? '' : 's'
+      const what = n === e.images ? `${n} image${s}` : n === e.videos ? `${n} video${s}` : n === e.models ? `${n} 3D model${s}` : `${n} assets`
       await logEvent('cleanup', `Deleted ${what} from ${e.name}`, {
         projectId,
-        detail: { images: e.images, videos: e.videos, windowDays: globalDays },
+        detail: { images: e.images, videos: e.videos, models: e.models, windowDays: globalDays },
       })
     }
 

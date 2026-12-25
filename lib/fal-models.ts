@@ -1,7 +1,7 @@
 // Comprehensive model registry with accurate parameters per model
 // Based on official fal.ai documentation
 
-export type ModelCategory = 'image' | 'video'
+export type ModelCategory = 'image' | 'video' | '3d'
 export type InputType = 'text' | 'image' | 'video'
 
 export interface ModelConfig {
@@ -27,6 +27,12 @@ export interface ModelConfig {
   // Kling 2.6 is deliberately not listed: its audio path converts a clip into
   // a fal voice_id rather than sending the file as an input field.
   audioParam?: 'reference_audio_urls'
+  // 3D models: pictures of the object from other sides, one per named view,
+  // on top of the front picture. Lists the view names the endpoint knows.
+  views?: string[]
+  // 3D models: how many polygons to aim for.
+  faceCounts?: number[]
+  defaultFaceCount?: number
   category: ModelCategory
   inputTypes: InputType[]
   aspectRatios: string[]
@@ -34,6 +40,7 @@ export interface ModelConfig {
   resolutions?: string[]        // Optional resolution control
   // Optional quality control (GPT Image 2: low / medium / high). Price moves
   // with it far more than with resolution — see lib/fal-cost.ts.
+  // For 3D models this is what comes back: 'textured' or 'geometry'.
   qualities?: string[]
   defaultQuality?: string
   supportsAudio?: boolean       // For video models with sound generation
@@ -896,6 +903,36 @@ export const FAL_MODELS: ModelConfig[] = [
     defaultResolution: '4K',
     description: 'Google’s upscaler for Nano Banana 3: takes a picture to 2K, 4K or 8K and keeps everything where it is. Edit at 2K, then upscale here.'
   },
+
+  // ===== 3D MODELS =====
+
+  // Hunyuan 3D 3.6 (Tencent). On fal without the fal-ai/ prefix; endpoint IDs
+  // and inputs checked against fal's OpenAPI. From a picture it goes to
+  // image-to-3d (the editModel), from words alone to text-to-3d. fal removes
+  // 3.1 on 8 Feb 2027, so only this version is offered.
+  //
+  // fal's own default is 2,000,000 polygons, which makes files too heavy to
+  // work with; 500,000 is the default here.
+  {
+    id: 'hunyuan-3d-3.6',
+    name: 'Hunyuan 3D 3.6',
+    falModel: 'hunyuan-3d/v3.6/text-to-3d',
+    editModel: 'hunyuan-3d/v3.6/image-to-3d',
+    imageParam: 'image_url',
+    category: '3d',
+    inputTypes: ['text', 'image'],
+    optionalPrompt: true,          // Only when a picture is given; the submit route checks.
+    aspectRatios: [],
+    resolutions: ['2k', '4k', '8k'],   // Texture size.
+    qualities: ['textured', 'geometry'],
+    views: ['back', 'left', 'right', 'left_front', 'right_front', 'top', 'bottom'],
+    faceCounts: [50_000, 200_000, 500_000, 1_000_000, 2_000_000],
+    defaultFaceCount: 500_000,
+    defaultAspectRatio: '',
+    defaultResolution: '4k',
+    defaultQuality: 'textured',
+    description: 'Turns a picture (or a description) into a textured 3D model, as a GLB file for Blender and others'
+  },
 ]
 
 // Helper functions
@@ -913,6 +950,39 @@ export function getImageModels(): ModelConfig[] {
 
 export function getVideoModels(): ModelConfig[] {
   return getModelsByCategory('video')
+}
+
+export function get3dModels(): ModelConfig[] {
+  return getModelsByCategory('3d')
+}
+
+/** Hunyuan 3D 3.6: a front picture (plus other sides), or a prompt. Never both. */
+function build3dInput(
+  model: ModelConfig,
+  prompt: string,
+  o: { imageUrl?: string; views?: { view: string; url: string }[]; quality?: string; resolution?: string; faceCount?: number; pbr?: boolean },
+): Record<string, any> {
+  const geometryOnly = (o.quality || model.defaultQuality) === 'geometry'
+  const texture = o.resolution && model.resolutions?.includes(o.resolution) ? o.resolution : model.defaultResolution
+  const faces = Number(o.faceCount)
+  const input: Record<string, any> = {
+    generate_type: geometryOnly ? 'Geometry' : 'Normal',
+    face_count: Number.isInteger(faces) && faces >= 1000 && faces <= 2_000_000 ? faces : model.defaultFaceCount,
+  }
+  if (o.imageUrl) {
+    // The image endpoint has no prompt field.
+    input.image_url = o.imageUrl
+    if (o.views?.length) input.view_images = o.views.map((v) => ({ view: v.view, image_url: v.url }))
+  } else {
+    input.prompt = (prompt || '').slice(0, 1024)
+  }
+  // Texture settings mean nothing on an untextured model.
+  if (!geometryOnly) {
+    input.texture_resolution = texture
+    input.texture_format = 'jpeg'
+    input.enable_pbr = o.pbr === true
+  }
+  return input
 }
 
 // Build input params based on model config - handles model-specific API differences
@@ -947,8 +1017,13 @@ export function buildModelInput(
     voiceIds?: string
     // Mask for models with maskParam (already a fetchable URL).
     maskUrl?: string
+    // 3D models: other sides of the object, polygon target, PBR maps.
+    views?: { view: string; url: string }[]
+    faceCount?: number
+    pbr?: boolean
   } = {}
 ): Record<string, any> {
+  if (model.category === '3d') return build3dInput(model, prompt, options)
   const input: Record<string, any> = {}
   // Derive a flat URL list whichever shape the caller used.
   const folderRefsFlat: string[] = options.referenceGroups

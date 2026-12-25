@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { SpeakerHigh } from '@phosphor-icons/react'
 import { thumbUrl } from '@/lib/asset-url'
+import { Model3dStill, ModelViewer } from './model-viewer'
 
 // Renders the visual body of an asset (image / video / audio) — used
 // by the asset panel grid, the expanded asset preview, the lightbox,
@@ -26,7 +27,7 @@ import { thumbUrl } from '@/lib/asset-url'
 // same absolutely-positioned strip.
 interface AssetThumbProps {
   url: string
-  type: 'image' | 'video' | 'audio'
+  type: 'image' | 'video' | 'audio' | '3d'
   variant?: 'grid' | 'preview'
   // object-fit for video. Defaults to cover; the metadata preview pane
   // uses contain to letterbox the full frame.
@@ -58,6 +59,10 @@ export function AssetThumb({
     ) : (
       <LazyGridVideo url={url} />
     )
+  }
+
+  if (type === '3d') {
+    return variant === 'preview' ? <ModelViewer url={url} /> : <Model3dStill url={url} iconSize={audioIconSize} />
   }
 
   if (type === 'audio') {

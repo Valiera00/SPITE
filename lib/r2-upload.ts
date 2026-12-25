@@ -2,6 +2,7 @@ import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } fro
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { getDb } from './db'
 import { assetExpiresAt } from './retention'
+import { isModel3dUrl } from './model3d'
 import crypto from 'crypto'
 
 // Lazy R2 S3 client — exported so other routes don't reinvent the
@@ -47,6 +48,14 @@ export function getR2Client(): S3Client {
 // ---------------------------------------------------------------------------
 export const THUMB_WIDTH = 384
 
+/**
+ * A copy of an image made small enough for a 3D model's input limits
+ * (lib/model3d-input.ts). Derived like the thumbnail, so it is deleted with it.
+ */
+export function input3dKeyFor(key: string): string {
+  return `thumbs/3d-input/${key}.png`
+}
+
 export function thumbKeyFor(key: string): string {
   return `thumbs/${THUMB_WIDTH}/${key}.webp`
 }
@@ -73,21 +82,19 @@ export function isRasterImage(b: Uint8Array): boolean {
 }
 
 /**
- * Delete the thumbnail belonging to `key`. Call alongside every delete of an
- * original. Deleting a key that doesn't exist is a no-op on S3/R2, so this is
+ * Delete everything derived from `key` (its thumbnail, and the small copy
+ * made for a 3D model's input). Call alongside every delete of an original. Deleting a key that doesn't exist is a no-op on S3/R2, so this is
  * safe to call unconditionally; it never throws.
  */
 export async function deleteThumbFor(key: string): Promise<void> {
-  if (!isThumbnailable(key)) return
-  try {
-    await getR2Client().send(
-      new DeleteObjectCommand({
-        Bucket: process.env.R2_BUCKET_NAME!,
-        Key: thumbKeyFor(key),
-      }),
-    )
-  } catch (err) {
-    console.error('[r2] thumbnail delete failed for', key, err)
+  // A 3D model's still lives where a thumbnail would.
+  const derived = isThumbnailable(key) ? [thumbKeyFor(key), input3dKeyFor(key)] : isModel3dUrl(key) ? [thumbKeyFor(key)] : []
+  for (const Key of derived) {
+    try {
+      await getR2Client().send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET_NAME!, Key }))
+    } catch (err) {
+      console.error('[r2] thumbnail delete failed for', key, err)
+    }
   }
 }
 
@@ -219,6 +226,40 @@ export async function rehostToR2(sourceUrl: string, extraHosts: string[] = []): 
   return `/api/r2-image/${key}`
 }
 
+/**
+ * Keep a finished 3D model: the GLB as its own object, and the provider's
+ * still of it where its thumbnail would be, so grids can show it. Losing the
+ * still never loses the model. Same source allowlist as rehostToR2.
+ */
+export async function rehostModel3dToR2(glbUrl: string, stillUrl?: string | null): Promise<string> {
+  const res = await fetchAllowedFollowingRedirects(glbUrl)
+  if (!res.ok) throw new Error(`Failed to fetch 3D model for re-host: ${res.status}`)
+  const glb = Buffer.from(await res.arrayBuffer())
+  // Every GLB file starts with the letters "glTF".
+  if (glb.length < 20 || glb.toString('latin1', 0, 4) !== 'glTF') throw new Error('The 3D result is not a GLB file')
+  const key = `generations/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.glb`
+  const client = getR2Client()
+  const Bucket = process.env.R2_BUCKET_NAME!
+  await client.send(new PutObjectCommand({ Bucket, Key: key, Body: glb, ContentType: 'model/gltf-binary' }))
+  if (stillUrl) {
+    try {
+      const pic = await fetchAllowedFollowingRedirects(stillUrl)
+      const bytes = pic.ok ? Buffer.from(await pic.arrayBuffer()) : null
+      if (bytes && isRasterImage(bytes)) {
+        const { default: sharp } = await import('sharp')
+        const still = await sharp(bytes)
+          .resize(768, 768, { fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 82 })
+          .toBuffer()
+        await client.send(new PutObjectCommand({ Bucket, Key: thumbKeyFor(key), Body: still, ContentType: 'image/webp' }))
+      }
+    } catch (err) {
+      console.error('[r2] still for 3D model not stored:', err)
+    }
+  }
+  return `/api/r2-image/${key}`
+}
+
 // Signed, time-limited access to the /api/r2-image proxy so an external
 // service (fal.ai) can fetch a private asset without a login cookie. This is
 // more reliable than R2 presigned URLs, which some fal endpoints fail to
@@ -299,7 +340,7 @@ async function ensureRecoveredColumn(sql: ReturnType<typeof getDb>) {
 }
 
 export async function recordAsset(
-  type: 'image' | 'video',
+  type: 'image' | 'video' | '3d',
   model: string,
   prompt: string,
   r2Url: string,

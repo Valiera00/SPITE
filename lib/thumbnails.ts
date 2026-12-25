@@ -42,6 +42,19 @@ export async function getOrCreateThumbnail(key: string): Promise<Buffer | null> 
   }
 }
 
+/** The still stored beside a 3D model, or null when it has none. */
+export async function getModel3dStill(key: string): Promise<Buffer | null> {
+  try {
+    const obj = await getR2Client().send(
+      new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME!, Key: thumbKeyFor(key) }),
+    )
+    const bytes = await obj.Body?.transformToByteArray()
+    return bytes?.length ? Buffer.from(bytes) : null
+  } catch {
+    return null
+  }
+}
+
 export interface Preview {
   data: Buffer
   /** Pixel size of the stored original. */

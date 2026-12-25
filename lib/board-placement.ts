@@ -6,8 +6,10 @@ import { labelFromPrompt } from './auto-name'
 // the new nodes and edges, and the canvas (hooks/use-board-inbox.ts) adds them.
 
 export interface Wire {
-  /** What the input was to the result: input / reference (images), first_frame, end_frame, source_video. */
+  /** What the input was to the result: input / reference (images), first_frame, end_frame, source_video; view (3D: another side). */
   role: string
+  /** Which side a 3D model's extra picture shows. */
+  view?: string
   /** A node that was already on the board. */
   node?: string
   /** An earlier draft or import, found on the board by its library asset. */
@@ -26,6 +28,9 @@ export interface PlacementItem {
   quality?: string
   duration?: string
   enableAudio?: boolean
+  /** 3D models. */
+  faceCount?: number
+  pbr?: boolean
   imported?: boolean
   wires?: Wire[]
 }
@@ -43,10 +48,11 @@ const COLUMNS = 3
 const TARGET_HANDLE: Record<string, Record<string, string>> = {
   imageGen: { input: 'image-in', reference: 'image-in' },
   videoGen: { first_frame: 'image-in', end_frame: 'end-frame-in', reference: 'reference-in', source_video: 'video-in' },
+  model3dGen: { input: 'image-in', view: 'views-in' },
 }
 // The same pairs the canvas lets a person connect (CONNECTION_RULES).
 const ALLOWED: Record<string, string[]> = {
-  'image-out': ['image-in', 'end-frame-in', 'reference-in'],
+  'image-out': ['image-in', 'end-frame-in', 'reference-in', 'views-in'],
   'video-out': ['video-in'],
 }
 
@@ -105,7 +111,7 @@ export function planPlacement(input: {
     // Ids start with the moment the node was added, like every node id: the
     // board view reads a node's age from it.
     let node: Node
-    if (it.imported || (it.type !== 'image' && it.type !== 'video')) {
+    if (it.imported || (it.type !== 'image' && it.type !== 'video' && it.type !== '3d')) {
       node = {
         id: `ref-${stamp}-${i}`,
         type: 'reference',
@@ -124,6 +130,19 @@ export function planPlacement(input: {
           aspectRatio: it.aspectRatio, resolution: it.resolution, quality: it.quality, outputUrl: it.url,
         },
       }
+    } else if (it.type === '3d') {
+      // Made from a picture, the text is only its name; made from words, it is the prompt.
+      const fromPicture = (it.wires || []).some((w) => w.role === 'input')
+      node = {
+        id: `node-${stamp}-${i}${random()}`,
+        type: 'model3dGen',
+        position: { x: 0, y: 0 },
+        data: {
+          ...base, label: fromPicture ? it.prompt || label : label, thumbnail: undefined, prompt: fromPicture ? '' : it.prompt,
+          modelId: it.modelId || undefined, resolution: it.resolution, quality: it.quality,
+          faceCount: it.faceCount, pbr: it.pbr ?? false, outputUrl: it.url,
+        },
+      }
     } else {
       // Same for a clip; the node captures its own poster frame once loaded.
       node = {
@@ -139,11 +158,14 @@ export function planPlacement(input: {
     }
 
     // What it was made from, wherever that is on the board now.
-    const sources: { node: Node; role: string }[] = []
+    const sources: { node: Node; role: string; view?: string }[] = []
     for (const w of it.wires || []) {
       const pool = [...existing, ...placed]
       const src = w.node ? pool.find((n) => n.id === w.node) : w.asset ? pool.find((n) => n.data?.assetId === w.asset) : undefined
-      if (src) sources.push({ node: src, role: w.role })
+      if (src) sources.push({ node: src, role: w.role, view: w.view })
+    }
+    if (node.type === 'model3dGen') {
+      node.data.views = Object.fromEntries(sources.filter((s) => s.view).map((s) => [s.node.id, s.view]))
     }
 
     // Beside its inputs when it has any; otherwise in the column on the right.

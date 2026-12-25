@@ -23,9 +23,9 @@ import { ConnectedInputs } from '../connected-inputs'
 
 const IMAGE_MODELS = getImageModels()
 
-type GenerationStatus = 'idle' | 'submitting' | 'in_queue' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
+export type GenerationStatus = 'idle' | 'submitting' | 'in_queue' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
 
-function HandleIcon({ icon: Icon, color, position, top, visible = true }: { 
+export function HandleIcon({ icon: Icon, color, position, top, visible = true }: { 
   icon: React.ElementType
   color: string
   position: 'left' | 'right'
@@ -55,7 +55,7 @@ function HandleIcon({ icon: Icon, color, position, top, visible = true }: {
   )
 }
 
-function StatusBadge({ status, progress }: { status: GenerationStatus; progress?: number }) {
+export function StatusBadge({ status, progress }: { status: GenerationStatus; progress?: number }) {
   if (status === 'idle') return null
   
   const statusConfig: Record<GenerationStatus, { label: string; color: string }> = {

@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { isModel3dUrl } from '@/lib/model3d'
 import { MagnifyingGlass, Plus, ArrowLeft, User, MapPin, Package, X, UploadSimple } from '@phosphor-icons/react'
 
 type FolderType = 'character' | 'prop' | 'location' | 'general'
@@ -92,7 +93,8 @@ export function AddToFolderModal({ open, onClose, folderType, projectId, assetId
 
     fetch(`/api/assets?projectId=${projectId}`)
       .then(r => r.json())
-      .then(data => setAvailableAssets(Array.isArray(data) ? data : []))
+      .then(data => // Folders hold pictures to refer to; a 3D model isn't one.
+        setAvailableAssets(Array.isArray(data) ? data.filter((a) => !isModel3dUrl(a?.r2_url)) : []))
       .catch(console.error)
   }, [open, folderType, projectId])
 
@@ -412,7 +414,7 @@ export function AddToFolderModal({ open, onClose, folderType, projectId, assetId
           if (assetJson) {
             try {
               const a = JSON.parse(assetJson) as { id?: string; r2_url?: string }
-              if (a?.id && a?.r2_url) {
+              if (a?.id && a?.r2_url && !isModel3dUrl(a.r2_url)) {
                 setSelectedAssets(prev => prev.find(x => x.id === a.id)
                   ? prev
                   : [...prev, { id: a.id!, url: a.r2_url! }])
@@ -430,7 +432,7 @@ export function AddToFolderModal({ open, onClose, folderType, projectId, assetId
                 setSelectedAssets(prev => {
                   const existingIds = new Set(prev.map(p => p.id))
                   const additions = payload.assets!
-                    .filter(a => a?.id && a?.r2_url && !existingIds.has(a.id))
+                    .filter(a => a?.id && a?.r2_url && !isModel3dUrl(a.r2_url) && !existingIds.has(a.id))
                     .map(a => ({ id: a.id!, url: a.r2_url! }))
                   return [...prev, ...additions]
                 })

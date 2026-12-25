@@ -32,6 +32,10 @@ async function ensure(sql: Sql) {
   await sql`ALTER TABLE mcp_briefs ADD COLUMN IF NOT EXISTS max_videos integer NOT NULL DEFAULT 0`
   await sql`ALTER TABLE mcp_briefs ADD COLUMN IF NOT EXISTS used_videos integer NOT NULL DEFAULT 0`
   await sql`ALTER TABLE mcp_briefs ADD COLUMN IF NOT EXISTS max_price_per_video numeric(10,4)`
+  // 3D allowance.
+  await sql`ALTER TABLE mcp_briefs ADD COLUMN IF NOT EXISTS max_3d integer NOT NULL DEFAULT 0`
+  await sql`ALTER TABLE mcp_briefs ADD COLUMN IF NOT EXISTS used_3d integer NOT NULL DEFAULT 0`
+  await sql`ALTER TABLE mcp_briefs ADD COLUMN IF NOT EXISTS max_price_per_3d numeric(10,4)`
   await sql`CREATE TABLE IF NOT EXISTS mcp_jobs (
     id             text PRIMARY KEY,
     project_id     text NOT NULL,
@@ -99,10 +103,13 @@ export interface Brief {
   maxVideos: number
   usedVideos: number
   maxPricePerVideo: number | null
+  max3d: number
+  used3d: number
+  maxPricePer3d: number | null
   expiresAt: string
 }
 
-export type Kind = 'image' | 'video'
+export type Kind = 'image' | 'video' | '3d'
 
 const BRIEF_HOURS = 12
 
@@ -118,6 +125,9 @@ function toBrief(r: Record<string, unknown>): Brief {
     maxVideos: Number(r.max_videos) || 0,
     usedVideos: Number(r.used_videos) || 0,
     maxPricePerVideo: r.max_price_per_video === null || r.max_price_per_video === undefined ? null : Number(r.max_price_per_video),
+    max3d: Number(r.max_3d) || 0,
+    used3d: Number(r.used_3d) || 0,
+    maxPricePer3d: r.max_price_per_3d === null || r.max_price_per_3d === undefined ? null : Number(r.max_price_per_3d),
     expiresAt: new Date(r.expires_at as string).toISOString(),
   }
 }
@@ -131,6 +141,8 @@ export async function startBrief(input: {
   maxPricePerImage: number | null
   maxVideos: number
   maxPricePerVideo: number | null
+  max3d: number
+  maxPricePer3d: number | null
 }): Promise<Brief> {
   const sql = getDb()
   await ensure(sql)
@@ -138,10 +150,10 @@ export async function startBrief(input: {
   const expires = new Date(Date.now() + BRIEF_HOURS * 3600_000).toISOString()
   const results = await sql.transaction([
     sql`UPDATE mcp_briefs SET replaced_at = now() WHERE project_id = ${input.projectId} AND replaced_at IS NULL`,
-    sql`INSERT INTO mcp_briefs (id, project_id, summary, max_images, models, max_price_per_image, max_videos, max_price_per_video, expires_at)
+    sql`INSERT INTO mcp_briefs (id, project_id, summary, max_images, models, max_price_per_image, max_videos, max_price_per_video, max_3d, max_price_per_3d, expires_at)
         VALUES (${id}, ${input.projectId}, ${input.summary}, ${input.maxImages},
                 ${input.models ? JSON.stringify(input.models) : null}::jsonb, ${input.maxPricePerImage},
-                ${input.maxVideos}, ${input.maxPricePerVideo}, ${expires})
+                ${input.maxVideos}, ${input.maxPricePerVideo}, ${input.max3d}, ${input.maxPricePer3d}, ${expires})
         RETURNING *`,
   ])
   return toBrief((results[1] as Record<string, unknown>[])[0])
@@ -159,11 +171,17 @@ export async function activeBrief(projectId: string): Promise<Brief | null> {
   return rows.length ? toBrief(rows[0]) : null
 }
 
-/** Take `n` images or videos out of a brief's allowance. False when that would exceed it: nothing is taken. */
+/** Take `n` images, videos or 3D models out of a brief's allowance. False when that would exceed it: nothing is taken. */
 export async function takeFromBrief(briefId: string, kind: Kind, n: number): Promise<boolean> {
   const sql = getDb()
   await ensure(sql)
-  const rows = kind === 'video'
+  const rows = kind === '3d'
+    ? await sql`
+        UPDATE mcp_briefs SET used_3d = used_3d + ${n}
+        WHERE id = ${briefId} AND replaced_at IS NULL AND expires_at > now() AND used_3d + ${n} <= max_3d
+        RETURNING id
+      `
+    : kind === 'video'
     ? await sql`
         UPDATE mcp_briefs SET used_videos = used_videos + ${n}
         WHERE id = ${briefId} AND replaced_at IS NULL AND expires_at > now() AND used_videos + ${n} <= max_videos
@@ -182,7 +200,8 @@ export async function returnToBrief(briefId: string | null | undefined, kind: Ki
   if (!briefId || n <= 0) return
   const sql = getDb()
   await ensure(sql)
-  if (kind === 'video') await sql`UPDATE mcp_briefs SET used_videos = GREATEST(0, used_videos - ${n}) WHERE id = ${briefId}`
+  if (kind === '3d') await sql`UPDATE mcp_briefs SET used_3d = GREATEST(0, used_3d - ${n}) WHERE id = ${briefId}`
+  else if (kind === 'video') await sql`UPDATE mcp_briefs SET used_videos = GREATEST(0, used_videos - ${n}) WHERE id = ${briefId}`
   else await sql`UPDATE mcp_briefs SET used_images = GREATEST(0, used_images - ${n}) WHERE id = ${briefId}`
 }
 

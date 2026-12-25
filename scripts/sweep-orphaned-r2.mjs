@@ -112,6 +112,13 @@ async function buildReferencedSet() {
   const edges = await sql`SELECT data::text AS t FROM canvas_edges WHERE data IS NOT NULL`
   for (const r of edges) extractKeys(r.t, refs)
 
+  // What is derived from a file belongs to it (lib/r2-upload.ts). A 3D model's
+  // still can't be made again, so losing it to a sweep would be for good.
+  for (const k of [...refs]) {
+    refs.add(`thumbs/384/${k}.webp`)
+    refs.add(`thumbs/3d-input/${k}.png`)
+  }
+
   return refs
 }
 

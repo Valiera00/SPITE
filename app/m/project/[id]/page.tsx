@@ -14,6 +14,7 @@ import { OnboardingTour } from '@/components/onboarding/use-onboarding-tour'
 import { VersionBadge } from '@/components/version-badge'
 import { startTour } from '@/lib/onboarding'
 import { MicButton } from '@/components/mic-button'
+import { Model3dCard } from '@/components/canvas/model-viewer'
 import { useSpeechInput, appendDictated } from '@/lib/use-speech-input'
 import { thumbUrl } from '@/lib/asset-url'
 
@@ -269,7 +270,7 @@ export default function FlowThread() {
   async function saveAsset(url: string, type: string) {
     try {
       const blob = await (await fetch(url)).blob()
-      const ext = type === 'video' ? 'mp4' : type === 'audio' ? 'mp3' : 'jpg'
+      const ext = type === 'video' ? 'mp4' : type === 'audio' ? 'mp3' : type === '3d' ? 'glb' : 'jpg'
       const file = new File([blob], `spite-${Date.now()}.${ext}`, { type: blob.type || 'application/octet-stream' })
       const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean; share?: (d: { files: File[] }) => Promise<void> }
       if (nav.canShare && nav.canShare({ files: [file] }) && nav.share) { await nav.share({ files: [file] }); return }
@@ -365,6 +366,8 @@ export default function FlowThread() {
             <div className="order-1 lg:order-2 lg:flex-1 lg:min-w-0">
               {a.type === 'video' ? (
                 <video src={a.r2_url} controls playsInline preload="metadata" onLoadedMetadata={() => pinToNewest(false)} style={aspectStyle(a.aspect)} className="block w-full lg:w-auto max-w-full max-h-[82vh] object-contain bg-black rounded-2xl" />
+              ) : a.type === '3d' ? (
+                <div className="w-full lg:w-[420px] aspect-square rounded-2xl overflow-hidden bg-black/40"><Model3dCard url={a.r2_url} /></div>
               ) : a.type === 'audio' ? (
                 <audio src={a.r2_url} controls className="w-full lg:w-[420px] p-3" />
               ) : (

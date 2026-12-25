@@ -15,3 +15,4 @@ export function labelFromPrompt(prompt: string, maxWords = 4): string {
 // overwrites untouched titles.
 export const DEFAULT_IMAGE_LABEL = /^Image Generator #\d+$/
 export const DEFAULT_VIDEO_LABEL = /^Video Generator #\d+$/
+export const DEFAULT_3D_LABEL = /^3D Generator #\d+$/

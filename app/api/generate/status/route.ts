@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSetting } from '@/lib/provider-secrets'
-import { recordAsset, rehostToR2 } from '@/lib/r2-upload'
+import { recordAsset, rehostModel3dToR2, rehostToR2 } from '@/lib/r2-upload'
 import { isValidFalModel, isValidFalRequestId } from '@/lib/fal-validate'
 import { rollbackSpendByRequestId } from '@/lib/spend-gate'
 import { providerForEndpoint } from '@/lib/model-routing'
@@ -117,7 +117,17 @@ export async function GET(request: NextRequest) {
             return u
           }
 
-          if (isVideo) {
+          if (output.models?.length) {
+            let stored = output.url
+            try {
+              stored = await rehostModel3dToR2(output.url, output.still)
+            } catch (rehostErr) {
+              console.error('[r2] Re-host of 3D model failed, keeping fal URL:', rehostErr)
+            }
+            output.models = [stored]
+            output.url = stored
+            if (canRecord) await recordAsset('3d', model, searchParams.get('prompt') || '3D model', stored, projectId!)
+          } else if (isVideo) {
             const stored = await rehost(output.url)
             output.url = stored
             if (output.videos?.length) output.videos[0] = stored
@@ -140,6 +150,7 @@ export async function GET(request: NextRequest) {
         }
       }
 
+      delete output.still // stored beside the model by now; the provider's link expires
       return NextResponse.json({
         status: 'COMPLETED',
         output,
@@ -172,8 +183,26 @@ export async function GET(request: NextRequest) {
   }
 }
 
-function extractOutputUrls(result: any): { images?: string[], videos?: string[], url?: string } {
-  const output: { images?: string[], videos?: string[], url?: string } = {}
+interface Output {
+  images?: string[]
+  videos?: string[]
+  /** 3D models (GLB). */
+  models?: string[]
+  /** The provider's picture of a 3D model. */
+  still?: string
+  url?: string
+}
+
+function extractOutputUrls(result: any): Output {
+  const output: Output = {}
+
+  if (result.model_glb?.url) {
+    return {
+      models: [result.model_glb.url],
+      still: typeof result.thumbnail?.url === 'string' ? result.thumbnail.url : undefined,
+      url: result.model_glb.url,
+    }
+  }
 
   if (result.images?.length) {
     const imgs = result.images.map((img: any) => typeof img === 'string' ? img : img.url) as string[]

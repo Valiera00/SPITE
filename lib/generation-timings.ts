@@ -63,7 +63,7 @@ const short = (v: unknown): string | null => (typeof v === 'string' && v && v.le
 export async function recordSubmitted(job: {
   requestId: string
   modelId: string
-  kind: 'image' | 'video'
+  kind: 'image' | 'video' | '3d'
   provider: string
   resolution?: unknown
   quality?: unknown

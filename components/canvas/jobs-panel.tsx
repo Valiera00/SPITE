@@ -9,7 +9,9 @@ import {
   CircleNotch,
   ImageSquare,
   FilmSlate,
+  Cube,
 } from '@phosphor-icons/react'
+import { Model3dStill } from './model-viewer'
 
 type Job = {
   id: string
@@ -19,7 +21,7 @@ type Job = {
   outputUrl?: string
   submittedAt?: number
   modelId?: string
-  mediaType: 'image' | 'video'
+  mediaType: 'image' | 'video' | '3d'
   position: { x: number; y: number }
   width?: number
   height?: number
@@ -51,19 +53,19 @@ export function JobsPanel({ open, onClose }: { open: boolean; onClose: () => voi
 
   const jobs: Job[] = useMemo(() => {
     return nodes
-      .filter(n => n.type === 'imageGen' || n.type === 'videoGen')
+      .filter(n => n.type === 'imageGen' || n.type === 'videoGen' || n.type === 'model3dGen')
       .map(n => {
         const data = n.data as Record<string, any>
         const rawStatus = (data.status as string) || (data.outputUrl ? 'completed' : 'idle')
         return {
           id: n.id,
-          label: data.label || (n.type === 'imageGen' ? 'Image' : 'Video'),
+          label: data.label || (n.type === 'imageGen' ? 'Image' : n.type === 'model3dGen' ? '3D model' : 'Video'),
           status: rawStatus as Job['status'],
           error: data.error as string | undefined,
           outputUrl: data.outputUrl as string | undefined,
           submittedAt: data.submittedAt as number | undefined,
           modelId: data.modelId as string | undefined,
-          mediaType: (n.type === 'imageGen' ? 'image' : 'video') as 'image' | 'video',
+          mediaType: (n.type === 'imageGen' ? 'image' : n.type === 'model3dGen' ? '3d' : 'video') as Job['mediaType'],
           position: n.position,
           width: (n as any).width || undefined,
           height: (n as any).height || undefined,
@@ -145,11 +147,15 @@ function JobRow({ job, onClick }: { job: Job; onClick: () => void }) {
         {job.outputUrl && (job.status === 'completed' || job.status === 'failed') ? (
           job.mediaType === 'image' ? (
             <img src={job.outputUrl} className="w-full h-full object-cover" alt="" draggable={false} />
+          ) : job.mediaType === '3d' ? (
+            <Model3dStill url={job.outputUrl} iconSize={18} />
           ) : (
             <video src={job.outputUrl} muted playsInline className="w-full h-full object-cover" />
           )
         ) : job.mediaType === 'image' ? (
           <ImageSquare size={16} weight="thin" className="text-muted-foreground/40" />
+        ) : job.mediaType === '3d' ? (
+          <Cube size={16} weight="thin" className="text-muted-foreground/40" />
         ) : (
           <FilmSlate size={16} weight="thin" className="text-muted-foreground/40" />
         )}
